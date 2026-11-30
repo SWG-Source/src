@@ -32,6 +32,8 @@ const SharedObjectTemplate * ResourceContainerObject::m_defaultSharedTemplate = 
 namespace ResourceContainerObjectNamespace
 {
 	const std::string OBJVAR_RESOURCE_DATA("resourceData");
+	const std::string OBJVAR_CRAFTING_QA_RESOURCE("crafting_qa.resource");
+	const std::string OBJVAR_CRAFTING_QA_ITEM("crafting_qa.item");
 };
 
 using namespace ResourceContainerObjectNamespace;
@@ -362,6 +364,7 @@ bool ResourceContainerObject::transferTo(ResourceContainerObject &destination, i
 {
 	if (isAuthoritative())
 	{
+		bool const isCraftingQaResource = getObjVars().hasItem(OBJVAR_CRAFTING_QA_RESOURCE);
 		if ((m_resourceType.get() != destination.m_resourceType.get() && (destination.m_resourceType.get() != NetworkId::cms_invalid))
 			|| amount > m_quantity.get())
 			return false;
@@ -380,6 +383,12 @@ bool ResourceContainerObject::transferTo(ResourceContainerObject &destination, i
 			}
 
 			amount -= amountRemoved;
+		}
+		if (isCraftingQaResource)
+		{
+			IGNORE_RETURN(destination.setObjVarItem(OBJVAR_CRAFTING_QA_RESOURCE, 1));
+			IGNORE_RETURN(destination.setObjVarItem(OBJVAR_CRAFTING_QA_ITEM, 1));
+			destination.setAttributeRevisionDirty();
 		}
 		return true;		
 	}
@@ -519,6 +528,8 @@ std::string ResourceContainerObject::getItemLog() const
 void ResourceContainerObject::getAttributes(std::vector<std::pair<std::string, Unicode::String> > &data) const
 {
 	TangibleObject::getAttributes(data);
+	if (getObjVars().hasItem(OBJVAR_CRAFTING_QA_RESOURCE))
+		data.push_back(std::make_pair("description", Unicode::narrowToWide("QA-generated resource -- testing only.")));
 
 	char valueBuffer[32];
 	IGNORE_RETURN(snprintf (valueBuffer, sizeof (valueBuffer), "%d/%d", getQuantity (), getMaxQuantity ()));

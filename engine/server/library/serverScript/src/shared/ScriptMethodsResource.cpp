@@ -66,7 +66,7 @@ namespace ScriptMethodsResourceNamespace
 	jobjectArray JNICALL getLeafResourceChildClasses(JNIEnv *env, jobject self, jstring resourceClass);
 	jboolean     JNICALL hasResourceType(JNIEnv *env, jobject self, jstring resourceClass);
 	jlong        JNICALL createResourceCrate(JNIEnv *env, jobject self, jlong resourceType, jint amount, jlong destination);
-	jlong        JNICALL createQaResourceCrate(JNIEnv *env, jobject self, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer);
+	jlong        JNICALL grantQaResource(JNIEnv *env, jobject self, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer);
 	jobjectArray JNICALL requestResourceList(JNIEnv *env, jobject self, jobject loc, jfloat minDensity, jfloat maxDensity, jstring resourceClass);
 	jobjectArray JNICALL getResourceAttributes(JNIEnv *env, jobject self, jlong resourceType);
 	jobjectArray JNICALL getScaledResourceAttributes(JNIEnv *env, jobject self, jlong resourceType, jstring resourceClass);
@@ -109,7 +109,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("getLeafResourceChildClasses", "(Ljava/lang/String;)[Ljava/lang/String;", getLeafResourceChildClasses),
 	JF("hasResourceType", "(Ljava/lang/String;)Z", hasResourceType),
 	JF("_createResourceCrate", "(JIJ)J", createResourceCrate),
-	JF("_createQaResourceCrate", "(Ljava/lang/String;IIJJ)J", createQaResourceCrate),
+	JF("_grantQaResource", "(Ljava/lang/String;IIJJ)J", grantQaResource),
 	JF("requestResourceList", "(Lscript/location;FFLjava/lang/String;)[Lscript/resource_density;", requestResourceList),
 	JF("_getResourceAttributes", "(J)[Lscript/resource_attribute;", getResourceAttributes),
 	JF("_getScaledResourceAttributes", "(JLjava/lang/String;)[Lscript/resource_attribute;", getScaledResourceAttributes),
@@ -886,7 +886,7 @@ jlong JNICALL ScriptMethodsResourceNamespace::createResourceCrate(JNIEnv * /*env
 
 // ----------------------------------------------------------------------
 
-jlong JNICALL ScriptMethodsResourceNamespace::createQaResourceCrate(JNIEnv * /*env*/, jobject /*self*/, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer)
+jlong JNICALL ScriptMethodsResourceNamespace::grantQaResource(JNIEnv * /*env*/, jobject /*self*/, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer)
 {
 	if (resourceClass == nullptr || amount <= 0 || attributeValue < 0 || destination == 0)
 		return 0;
@@ -900,7 +900,7 @@ jlong JNICALL ScriptMethodsResourceNamespace::createQaResourceCrate(JNIEnv * /*e
 		safe_cast<ServerResourceClassObject const *>(ServerUniverse::getInstance().getResourceClassByName(resourceClassName));
 	if (resourceClassObject == nullptr || !resourceClassObject->isLeaf())
 	{
-		WARNING(true, ("JavaLibrary::createQaResourceCrate requires a leaf resource class, got %s", resourceClassName.c_str()));
+		WARNING(true, ("JavaLibrary::grantQaResource requires a leaf resource class, got %s", resourceClassName.c_str()));
 		return 0;
 	}
 
@@ -908,36 +908,83 @@ jlong JNICALL ScriptMethodsResourceNamespace::createQaResourceCrate(JNIEnv * /*e
 	if (!JavaLibrary::getObject(destination, destinationObject))
 		return 0;
 
-	std::string crateTemplateName;
-	resourceClassObject->getCrateTemplate(crateTemplateName);
-	ServerObject * object = ServerWorld::createNewObject(crateTemplateName, *destinationObject, true);
-	ResourceContainerObject * crate = dynamic_cast<ResourceContainerObject *>(object);
-	if (crate == nullptr)
+	std::string const qaResourceName = "(CraftingQA)QA_Max_" + resourceClassName;
+	ResourceTypeObject * qaResourceType = ServerUniverse::getInstance().getResourceTypeByName(qaResourceName);
+	ResourceClassObject::ResourceAttributeRangesType const & expectedAttributes = resourceClassObject->getResourceAttributeRanges();
+
+	if (qaResourceType != nullptr)
+	{
+		bool valid = qaResourceType->getParentClass().getResourceClassName() == resourceClassName;
+		std::map<std::string, int> const & actualAttributes = qaResourceType->getResourceAttributes();
+		valid = valid && actualAttributes.size() == expectedAttributes.size();
+		for (ResourceClassObject::ResourceAttributeRangesType::const_iterator iter = expectedAttributes.begin(); valid && iter != expectedAttributes.end(); ++iter)
+		{
+			std::map<std::string, int>::const_iterator const actual = actualAttributes.find(iter->first);
+			valid = actual != actualAttributes.end() && actual->second == attributeValue;
+		}
+
+		if (!valid)
+		{
+			WARNING(true, ("JavaLibrary::grantQaResource found malformed QA resource %s", qaResourceName.c_str()));
+			return 0;
+		}
+	}
+	else
+	{
+		// Use a stable imported-resource id so an unloaded inventory stack cannot
+		// cause a second QA resource type to be created after a server restart.
+		std::string const identity = "CraftingQA:Perfect:" + resourceClassName;
+		uint64 hash = static_cast<uint64>(1469598103934665603LL);
+		for (std::string::const_iterator iter = identity.begin(); iter != identity.end(); ++iter)
+		{
+			hash ^= static_cast<unsigned char>(*iter);
+			hash *= static_cast<uint64>(1099511628211LL);
+		}
+		NetworkId::NetworkIdType rawIdValue = static_cast<NetworkId::NetworkIdType>(hash & static_cast<uint64>(NetworkId::cms_maxNetworkIdWithoutClusterId));
+		if (rawIdValue == 0)
+			rawIdValue = 1;
+		NetworkId const rawQaResourceId(rawIdValue);
+		NetworkId const importedQaResourceId(rawQaResourceId.getValueWithClusterId(255, 1, NetworkId::cms_maxNetworkIdWithoutClusterId));
+		ResourceTypeObject const * const collision = ServerUniverse::getInstance().getImportedResourceTypeById(importedQaResourceId);
+		if (collision != nullptr && collision->getResourceName() != qaResourceName)
+		{
+			WARNING(true, ("JavaLibrary::grantQaResource stable id collision between %s and %s", qaResourceName.c_str(), collision->getResourceName().c_str()));
+			return 0;
+		}
+
+		std::string resourceData = "CraftingQA~255~QA_Max_" + resourceClassName + "~" +
+			rawQaResourceId.getValueString() + "~" + resourceClassName;
+		for (ResourceClassObject::ResourceAttributeRangesType::const_iterator iter = expectedAttributes.begin(); iter != expectedAttributes.end(); ++iter)
+			resourceData += "~" + iter->first + " " + std::to_string(attributeValue);
+
+		NetworkId const resourceTypeId = ResourceTypeObject::addImportedResourceType(resourceData);
+		qaResourceType = resourceTypeId.isValid() ? ServerUniverse::getInstance().getResourceTypeById(resourceTypeId) : nullptr;
+		if (qaResourceType == nullptr)
+			return 0;
+	}
+
+	std::string resourceStackTemplate;
+	qaResourceType->getCrateTemplate(resourceStackTemplate);
+	ServerObject * object = ServerWorld::createNewObject(resourceStackTemplate, *destinationObject, true);
+	ResourceContainerObject * resourceStack = dynamic_cast<ResourceContainerObject *>(object);
+	if (resourceStack == nullptr)
 	{
 		if (object != nullptr)
 			IGNORE_RETURN(object->permanentlyDestroy(DeleteReasons::SetupFailed));
 		return 0;
 	}
 
-	// Imported resource types are depleted, crate-local resources. They do not
-	// receive planetary pools and therefore cannot affect surveys or harvesters.
-	NetworkId const qaResourceId(crate->getNetworkId().getValueWithoutClusterId());
-	std::string resourceData = "CraftingQA~255~QA_Max_" + resourceClassName + "~" +
-		qaResourceId.getValueString() + "~" + resourceClassName;
-	ResourceClassObject::ResourceAttributeRangesType const & attributes = resourceClassObject->getResourceAttributeRanges();
-	for (ResourceClassObject::ResourceAttributeRangesType::const_iterator iter = attributes.begin(); iter != attributes.end(); ++iter)
+	if (!resourceStack->addResource(qaResourceType->getNetworkId(), amount, NetworkId(sourcePlayer)))
 	{
-		resourceData += "~" + iter->first + " " + std::to_string(attributeValue);
-	}
-
-	NetworkId const resourceTypeId = ResourceTypeObject::addImportedResourceType(resourceData);
-	if (!resourceTypeId.isValid() || !crate->addResource(resourceTypeId, amount, NetworkId(sourcePlayer)))
-	{
-		IGNORE_RETURN(crate->permanentlyDestroy(DeleteReasons::SetupFailed));
+		IGNORE_RETURN(resourceStack->permanentlyDestroy(DeleteReasons::SetupFailed));
 		return 0;
 	}
 
-	return crate->getNetworkId().getValue();
+	resourceStack = safe_cast<ResourceContainerObject *>(destinationObject->combineResourceContainers(*resourceStack));
+	IGNORE_RETURN(resourceStack->setObjVarItem("crafting_qa.resource", 1));
+	IGNORE_RETURN(resourceStack->setObjVarItem("crafting_qa.item", 1));
+	resourceStack->setAttributeRevisionDirty();
+	return resourceStack->getNetworkId().getValue();
 }
 
 // ----------------------------------------------------------------------
