@@ -22,6 +22,7 @@
 #include "serverGame/PlayerCreatureController.h"
 #include "serverGame/PlayerObject.h"
 #include "serverGame/ResourceContainerObject.h"
+#include "serverGame/ServerFactoryObjectTemplate.h"
 #include "serverGame/ServerWorld.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptParameters.h"
@@ -108,6 +109,7 @@ namespace ScriptMethodsCraftingNamespace
 	jint         JNICALL getSkillModSockets(JNIEnv *env, jobject self, jlong target);
 	jboolean     JNICALL setSkillModSockets(JNIEnv *env, jobject self, jlong target, jint sockets);
 	jlong        JNICALL makeCraftedItem(JNIEnv *env, jobject self, jstring draftSchematic, jfloat qualityPercent, jlong container);
+	jlong        JNICALL createFactoryCrate(JNIEnv *env, jobject self, jlong manufacturingSchematic, jint count, jlong destination);
 	jobject      JNICALL getSchematicData(JNIEnv *env, jobject self, jlong manufacturingSchematic);
 	jobject      JNICALL getDraftSchematicData(JNIEnv *env, jobject self, jstring draftSchematic);
 	jobject      JNICALL getDraftSchematicDataCrc(JNIEnv *env, jobject self, jint draftSchematicCrc);
@@ -169,6 +171,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_getSkillModSockets", "(J)I", getSkillModSockets),
 	JF("_setSkillModSockets", "(JI)Z", setSkillModSockets),
 	JF("_makeCraftedItem", "(Ljava/lang/String;FJ)J", makeCraftedItem),
+	JF("_createFactoryCrate", "(JIJ)J", createFactoryCrate),
 	JF("_getSchematicData", "(J)Lscript/draft_schematic;", getSchematicData),
 	JF("getSchematicData", "(Ljava/lang/String;)Lscript/draft_schematic;", getDraftSchematicData),
 	JF("getSchematicData", "(I)Lscript/draft_schematic;", getDraftSchematicDataCrc),
@@ -2700,6 +2703,58 @@ jlong JNICALL ScriptMethodsCraftingNamespace::makeCraftedItem(JNIEnv *env, jobje
 
 	return (prototype->getNetworkId()).getValue();
 }	// JavaLibrary::makeCraftedItem
+
+//----------------------------------------------------------------------
+
+jlong JNICALL ScriptMethodsCraftingNamespace::createFactoryCrate(JNIEnv * /*env*/, jobject /*self*/, jlong manufacturingSchematic, jint count, jlong destination)
+{
+	if (manufacturingSchematic == 0 || destination == 0 || count <= 0)
+		return 0;
+
+	ManufactureSchematicObject * source = nullptr;
+	if (!JavaLibrary::getObject(manufacturingSchematic, source))
+		return 0;
+
+	ServerObject * destinationObject = nullptr;
+	if (!JavaLibrary::getObject(destination, destinationObject))
+		return 0;
+
+	DraftSchematicObject const * draftSchematic = DraftSchematicObject::getSchematic(source->getDraftSchematic());
+	if (draftSchematic == nullptr || draftSchematic->getItemsPerContainer() <= 0 || count > draftSchematic->getItemsPerContainer())
+		return 0;
+
+	ServerObject * object = nullptr;
+	ServerFactoryObjectTemplate const * crateTemplate = draftSchematic->getCrateObjectTemplate();
+	if (crateTemplate != nullptr)
+		object = ServerWorld::createNewObject(*crateTemplate, *destinationObject, false);
+	else
+		object = ServerWorld::createNewObject("object/factory/base/base_factory.iff", *destinationObject, false);
+
+	FactoryObject * crate = dynamic_cast<FactoryObject *>(object);
+	if (crate == nullptr)
+	{
+		if (object != nullptr)
+			IGNORE_RETURN(object->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	crate->initialize(*source);
+	crate->setCraftedId(source->getOriginalId());
+	crate->setOwnerId(destinationObject->getOwnerId());
+	crate->setCreatorId(source->getCreatorId());
+	crate->persist();
+
+	for (int item = 0; item < count; ++item)
+	{
+		if (!crate->addObject())
+		{
+			IGNORE_RETURN(crate->permanentlyDestroy(DeleteReasons::SetupFailed));
+			return 0;
+		}
+	}
+
+	return crate->getNetworkId().getValue();
+}
 
 //----------------------------------------------------------------------
 

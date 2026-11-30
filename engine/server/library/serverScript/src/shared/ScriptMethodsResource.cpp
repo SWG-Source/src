@@ -66,6 +66,7 @@ namespace ScriptMethodsResourceNamespace
 	jobjectArray JNICALL getLeafResourceChildClasses(JNIEnv *env, jobject self, jstring resourceClass);
 	jboolean     JNICALL hasResourceType(JNIEnv *env, jobject self, jstring resourceClass);
 	jlong        JNICALL createResourceCrate(JNIEnv *env, jobject self, jlong resourceType, jint amount, jlong destination);
+	jlong        JNICALL createQaResourceCrate(JNIEnv *env, jobject self, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer);
 	jobjectArray JNICALL requestResourceList(JNIEnv *env, jobject self, jobject loc, jfloat minDensity, jfloat maxDensity, jstring resourceClass);
 	jobjectArray JNICALL getResourceAttributes(JNIEnv *env, jobject self, jlong resourceType);
 	jobjectArray JNICALL getScaledResourceAttributes(JNIEnv *env, jobject self, jlong resourceType, jstring resourceClass);
@@ -108,6 +109,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("getLeafResourceChildClasses", "(Ljava/lang/String;)[Ljava/lang/String;", getLeafResourceChildClasses),
 	JF("hasResourceType", "(Ljava/lang/String;)Z", hasResourceType),
 	JF("_createResourceCrate", "(JIJ)J", createResourceCrate),
+	JF("_createQaResourceCrate", "(Ljava/lang/String;IIJJ)J", createQaResourceCrate),
 	JF("requestResourceList", "(Lscript/location;FFLjava/lang/String;)[Lscript/resource_density;", requestResourceList),
 	JF("_getResourceAttributes", "(J)[Lscript/resource_attribute;", getResourceAttributes),
 	JF("_getScaledResourceAttributes", "(JLjava/lang/String;)[Lscript/resource_attribute;", getScaledResourceAttributes),
@@ -880,6 +882,62 @@ jlong JNICALL ScriptMethodsResourceNamespace::createResourceCrate(JNIEnv * /*env
 	crate = safe_cast<ResourceContainerObject *>(container->combineResourceContainers(*crate));
 
 	return (crate->getNetworkId()).getValue();
+}
+
+// ----------------------------------------------------------------------
+
+jlong JNICALL ScriptMethodsResourceNamespace::createQaResourceCrate(JNIEnv * /*env*/, jobject /*self*/, jstring resourceClass, jint amount, jint attributeValue, jlong destination, jlong sourcePlayer)
+{
+	if (resourceClass == nullptr || amount <= 0 || attributeValue < 0 || destination == 0)
+		return 0;
+
+	JavaStringParam jresourceClass(resourceClass);
+	std::string resourceClassName;
+	if (!JavaLibrary::convert(jresourceClass, resourceClassName))
+		return 0;
+
+	ServerResourceClassObject const * const resourceClassObject =
+		safe_cast<ServerResourceClassObject const *>(ServerUniverse::getInstance().getResourceClassByName(resourceClassName));
+	if (resourceClassObject == nullptr || !resourceClassObject->isLeaf())
+	{
+		WARNING(true, ("JavaLibrary::createQaResourceCrate requires a leaf resource class, got %s", resourceClassName.c_str()));
+		return 0;
+	}
+
+	ServerObject * destinationObject = nullptr;
+	if (!JavaLibrary::getObject(destination, destinationObject))
+		return 0;
+
+	std::string crateTemplateName;
+	resourceClassObject->getCrateTemplate(crateTemplateName);
+	ServerObject * object = ServerWorld::createNewObject(crateTemplateName, *destinationObject, true);
+	ResourceContainerObject * crate = dynamic_cast<ResourceContainerObject *>(object);
+	if (crate == nullptr)
+	{
+		if (object != nullptr)
+			IGNORE_RETURN(object->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	// Imported resource types are depleted, crate-local resources. They do not
+	// receive planetary pools and therefore cannot affect surveys or harvesters.
+	NetworkId const qaResourceId(crate->getNetworkId().getValueWithoutClusterId());
+	std::string resourceData = "CraftingQA~255~QA_Max_" + resourceClassName + "~" +
+		qaResourceId.getValueString() + "~" + resourceClassName;
+	ResourceClassObject::ResourceAttributeRangesType const & attributes = resourceClassObject->getResourceAttributeRanges();
+	for (ResourceClassObject::ResourceAttributeRangesType::const_iterator iter = attributes.begin(); iter != attributes.end(); ++iter)
+	{
+		resourceData += "~" + iter->first + " " + std::to_string(attributeValue);
+	}
+
+	NetworkId const resourceTypeId = ResourceTypeObject::addImportedResourceType(resourceData);
+	if (!resourceTypeId.isValid() || !crate->addResource(resourceTypeId, amount, NetworkId(sourcePlayer)))
+	{
+		IGNORE_RETURN(crate->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	return crate->getNetworkId().getValue();
 }
 
 // ----------------------------------------------------------------------
