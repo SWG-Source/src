@@ -112,7 +112,6 @@ namespace ScriptMethodsCraftingNamespace
 	jlong        JNICALL makeCraftedItem(JNIEnv *env, jobject self, jstring draftSchematic, jfloat qualityPercent, jlong container);
 	jlong        JNICALL createFactoryCrate(JNIEnv *env, jobject self, jlong manufacturingSchematic, jint count, jlong destination);
 	jlong        JNICALL createQaComponentDispenser(JNIEnv *env, jobject self, jstring draftSchematic, jint capacity, jlong destination);
-	jint         JNICALL extractQaComponentDispenser(JNIEnv *env, jobject self, jlong player, jlong dispenser, jint count, jlong destination);
 	jobject      JNICALL getSchematicData(JNIEnv *env, jobject self, jlong manufacturingSchematic);
 	jobject      JNICALL getDraftSchematicData(JNIEnv *env, jobject self, jstring draftSchematic);
 	jobject      JNICALL getDraftSchematicDataCrc(JNIEnv *env, jobject self, jint draftSchematicCrc);
@@ -176,7 +175,6 @@ const JNINativeMethod NATIVES[] = {
 	JF("_makeCraftedItem", "(Ljava/lang/String;FJ)J", makeCraftedItem),
 	JF("_createFactoryCrate", "(JIJ)J", createFactoryCrate),
 	JF("_createQaComponentDispenser", "(Ljava/lang/String;IJ)J", createQaComponentDispenser),
-	JF("_extractQaComponentDispenser", "(JJIJ)I", extractQaComponentDispenser),
 	JF("_getSchematicData", "(J)Lscript/draft_schematic;", getSchematicData),
 	JF("getSchematicData", "(Ljava/lang/String;)Lscript/draft_schematic;", getDraftSchematicData),
 	JF("getSchematicData", "(I)Lscript/draft_schematic;", getDraftSchematicDataCrc),
@@ -2849,61 +2847,6 @@ jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv 
 	NetworkId const dispenserId = dispenser->getNetworkId();
 	IGNORE_RETURN(source->permanentlyDestroy(DeleteReasons::Consumed));
 	return dispenserId.getValue();
-}
-
-//----------------------------------------------------------------------
-
-jint JNICALL ScriptMethodsCraftingNamespace::extractQaComponentDispenser(JNIEnv * /*env*/, jobject /*self*/, jlong player, jlong dispenser, jint count, jlong destination)
-{
-	if (player == 0 || dispenser == 0 || destination == 0 || count <= 0)
-		return 0;
-
-	CreatureObject * creature = nullptr;
-	FactoryObject * factory = nullptr;
-	ServerObject * destinationObject = nullptr;
-	if (!JavaLibrary::getObject(player, creature) || !JavaLibrary::getObject(dispenser, factory) ||
-		!JavaLibrary::getObject(destination, destinationObject))
-	{
-		return 0;
-	}
-
-	Client const * const client = creature->getClient();
-	if (client == nullptr || !client->isGod() || client->getGodLevel() < 50)
-	{
-		LOG("CustomerService", ("Crafting QA: player %s denied bulk extraction from component dispenser %s",
-			creature->getNetworkId().getValueString().c_str(), factory->getNetworkId().getValueString().c_str()));
-		return 0;
-	}
-
-	if (!factory->getObjVars().hasItem("crafting_qa.componentDispenser") ||
-		destinationObject != creature->getInventory() || count > factory->getCount())
-	{
-		return 0;
-	}
-
-	Container::ContainerErrorCode error = Container::CEC_Success;
-	if (!creature->canManipulateObject(*factory, false, true, true, 10.0f, error))
-		return 0;
-
-	VolumeContainer * const destinationContainer = ContainerInterface::getVolumeContainer(*destinationObject);
-	if (destinationContainer == nullptr)
-		return 0;
-
-	const int totalVolume = destinationContainer->getTotalVolume();
-	if (totalVolume != static_cast<int>(VolumeContainer::VL_NoVolumeLimit) &&
-		destinationContainer->getCurrentVolume() + count > totalVolume)
-	{
-		return 0;
-	}
-
-	int extracted = 0;
-	while (extracted < count && factory->removeObject(*destinationObject))
-		++extracted;
-
-	LOG("CustomerService", ("Crafting QA: player %s extracted %d of %d requested items from component dispenser %s; remaining=%d",
-		creature->getNetworkId().getValueString().c_str(), extracted, static_cast<int>(count),
-		factory->getNetworkId().getValueString().c_str(), factory->getCount()));
-	return extracted;
 }
 
 //----------------------------------------------------------------------
