@@ -92,6 +92,7 @@
 #include "sharedUtility/LocationArchive.h"
 #include "UnicodeUtils.h"
 
+#include <algorithm>
 #include <limits>
 #include <list>
 
@@ -123,6 +124,8 @@ namespace PlayerObjectNamespace
 	const std::string OBJVAR_CRAFTING_PROTOTYPE_CRAFTER("crafting.prototypeCrafter");
 	const std::string OBJVAR_CRAFTING_FAKE_PROTOTYPE("crafting.isFakePrototype");
 	const std::string OBJVAR_CRAFTING_COMPONENT_CAN_BE_DAMAGED("crafting.damaged_ok");
+	const std::string OBJVAR_QA_COMPONENT_DISPENSER("crafting_qa.componentDispenser");
+	const std::string OBJVAR_QA_COMPONENT_DISPENSER_CAPACITY("crafting_qa.capacity");
 	const std::string OBJVAR_FORCE_CRITICAL_ASSEMBLY("crafting.force_critical_assembly");
 	const std::string OBJVAR_FORCE_CRITICAL_EXPERIMENT("crafting.force_critical_experiment");
 	const std::string OBJVAR_FORCE_CRITICAL_SUCCESS("crafting.force_critical_success");
@@ -1808,6 +1811,9 @@ Crafting::CraftingError PlayerObject::fillSlot(int slotIndex, int slotOptionInde
 		if (factory != nullptr && !factory->getLoadContents())
 			factory = nullptr;
 
+		bool const qaComponentDispenser = factory != nullptr &&
+			factory->getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER);
+
 		// make sure the component isn't damaged
 		if (factory == nullptr && ingredient->getDamageTaken() != 0 &&
 			!ingredient->getObjVars().hasItem(OBJVAR_CRAFTING_COMPONENT_CAN_BE_DAMAGED))
@@ -1927,6 +1933,16 @@ Crafting::CraftingError PlayerObject::fillSlot(int slotIndex, int slotOptionInde
 		}
 		if (slotOk)
 		{
+			// A QA component dispenser is permanent, but otherwise behaves like a
+			// factory crate during manual crafting.  Refill it before the normal
+			// whole-crate path can transfer the dispenser itself into the schematic.
+			if (qaComponentDispenser && factory->getCount() <= numIngredientsToAdd)
+			{
+				int capacity = 500;
+				IGNORE_RETURN(factory->getObjVars().getItem(OBJVAR_QA_COMPONENT_DISPENSER_CAPACITY, capacity));
+				factory->setCount(std::max(capacity, numIngredientsToAdd + 1));
+			}
+
 			if (factory == nullptr || factory->getCount() <= numIngredientsToAdd)
 			{
 				// adding normal component or a complete factory object

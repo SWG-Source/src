@@ -478,11 +478,6 @@ void FactoryObject::onContainerTransfer(ServerObject * destination,
  */
 bool FactoryObject::startCraftingSession(ManufactureSchematicObject & schematic)
 {
-	// The dispenser is an admin tool, not a consumable component crate.  Its
-	// extracted, tagged components remain available to normal manual crafting.
-	if (getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
-		return false;
-
 	if (inCraftingSession() || getCount() <= 1 || !isFactoryOk())
 		return false;
 
