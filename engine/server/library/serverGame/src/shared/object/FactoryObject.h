@@ -47,6 +47,7 @@ public:
 
 	bool                   addObject();
 	bool                   removeObject(ServerObject & destination);
+	bool                   removeQaObjectStack(ServerObject & destination, int objectCount);
 	int                    deleteContents(int count);
 	bool                   transferObjects(FactoryObject & toCrate, int objectCount);
 	FactoryObject *        makeCopy(ServerObject & destination, int count, bool destroySource = true);

@@ -55,6 +55,7 @@ const static std::string OBJVAR_QA_COMPONENT_DISPENSER("crafting_qa.componentDis
 const static std::string OBJVAR_QA_ITEM("crafting_qa.item");
 const static std::string OBJVAR_QA_NO_FACTORY("crafting_qa.noFactory");
 const static std::string OBJVAR_QA_BATCH_ID("crafting_qa.batchId");
+const static std::string OBJVAR_QA_CAPACITY("crafting_qa.capacity");
 
 static const StringId STRING_ID_CANT_DELETE("system_msg", "cant_delete_crafting_factory");
 static const StringId STRING_ID_CANT_SPLIT("system_msg", "cant_split_crate");
@@ -740,6 +741,70 @@ bool FactoryObject::removeObject(ServerObject & destination)
 	}
 	return false;
 }	// FactoryObject::removeObject
+
+// ----------------------------------------------------------------------
+
+/**
+ * Removes several identical QA components as one tangible stack.  A compatible
+ * stack already in the destination is extended when the result fits within the
+ * dispenser capacity; otherwise one new inventory object is created.
+ */
+bool FactoryObject::removeQaObjectStack(ServerObject & destination, int objectCount)
+{
+	if (!isFactoryOk() || !getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER) ||
+		objectCount <= 0 || objectCount > getCount())
+	{
+		return false;
+	}
+
+	VolumeContainer * const destinationContainer = ContainerInterface::getVolumeContainer(destination);
+	if (destinationContainer == nullptr)
+		return false;
+
+	int maximumStackCount = 500;
+	IGNORE_RETURN(getObjVars().getItem(OBJVAR_QA_CAPACITY, maximumStackCount));
+	if (maximumStackCount < objectCount)
+		maximumStackCount = objectCount;
+
+	const ObjectTemplate * const componentTemplate = getContainedObjectTemplate();
+	for (ContainerIterator iter = destinationContainer->begin(); iter != destinationContainer->end(); ++iter)
+	{
+		TangibleObject * const existingStack = dynamic_cast<TangibleObject *>((*iter).getObject());
+		if (existingStack != nullptr &&
+			existingStack->getObjectTemplate() == componentTemplate &&
+			existingStack->getCraftedId() == getCraftedId() &&
+			existingStack->getObjVars().hasItem(OBJVAR_QA_ITEM) &&
+			existingStack->getObjVars().hasItem(OBJVAR_QA_NO_FACTORY) &&
+			existingStack->getCount() > 0 &&
+			existingStack->getCount() <= maximumStackCount - objectCount)
+		{
+			existingStack->incrementCount(objectCount);
+			incrementCount(-objectCount);
+			LOG("CustomerService", ("Crafting QA: merged %d components from dispenser %s into stack %s in container %s; stack count=%d dispenser count=%d",
+				objectCount, getNetworkId().getValueString().c_str(), existingStack->getNetworkId().getValueString().c_str(),
+				destination.getNetworkId().getValueString().c_str(), existingStack->getCount(), getCount()));
+			return true;
+		}
+	}
+
+	TangibleObject * const object = manufactureObject();
+	if (object == nullptr)
+		return false;
+
+	object->setCount(objectCount);
+	Container::ContainerErrorCode error;
+	if (ContainerInterface::transferItemToVolumeContainer(destination, *object, nullptr, error))
+	{
+		incrementCount(-objectCount);
+		LOG("CustomerService", ("Crafting QA: created stack %s with %d components from dispenser %s in container %s; dispenser count=%d",
+			object->getNetworkId().getValueString().c_str(), objectCount, getNetworkId().getValueString().c_str(),
+			destination.getNetworkId().getValueString().c_str(), getCount()));
+		return true;
+	}
+
+	object->permanentlyDestroy(DeleteReasons::BadContainerTransfer);
+	return false;
+}	// FactoryObject::removeQaObjectStack
 
 // ----------------------------------------------------------------------
 

@@ -6452,32 +6452,38 @@ static void commandFuncExtractObject(Command const &, NetworkId const &actor, Ne
 			return;
 		}
 
-		VolumeContainer const * const inventoryContainer = ContainerInterface::getVolumeContainer(*creature->getInventory());
-		if (inventoryContainer == nullptr)
-			return;
-		int const totalVolume = inventoryContainer->getTotalVolume();
-		if (totalVolume != static_cast<int>(VolumeContainer::VL_NoVolumeLimit) &&
-			inventoryContainer->getCurrentVolume() + requestedCount > totalVolume)
-		{
-			Chat::sendSystemMessage(*creature, Unicode::narrowToWide("There is not enough room in your inventory for that QA component withdrawal."), Unicode::emptyString);
-			return;
-		}
 	}
 
 	Container::ContainerErrorCode error;
 	if (creature->canManipulateObject(*factory, false, true, true, 10.0f, error))
 	{
 		int extractedCount = 0;
-		while (extractedCount < requestedCount && factory->removeObject(*creature->getInventory()))
-			++extractedCount;
+		if (qaComponentDispenser)
+		{
+			if (factory->removeQaObjectStack(*creature->getInventory(), requestedCount))
+				extractedCount = requestedCount;
+		}
+		else if (factory->removeObject(*creature->getInventory()))
+		{
+			extractedCount = 1;
+		}
 
 		if (qaComponentDispenser)
 		{
 			LOG("CustomerService", ("Crafting QA: actor %s extracted %d of %d requested items from component dispenser %s; remaining=%d",
 				actor.getValueString().c_str(), extractedCount, requestedCount, target.getValueString().c_str(), factory->getCount()));
-			Chat::sendSystemMessage(*creature,
-				Unicode::narrowToWide(FormattedString<256>().sprintf("Withdrew %d of %d requested identical 100%%-quality QA components.", extractedCount, requestedCount)),
-				Unicode::emptyString);
+			if (extractedCount == requestedCount)
+			{
+				Chat::sendSystemMessage(*creature,
+					Unicode::narrowToWide(FormattedString<256>().sprintf("Withdrew one stack of %d identical 100%%-quality QA components.", requestedCount)),
+					Unicode::emptyString);
+			}
+			else
+			{
+				Chat::sendSystemMessage(*creature,
+					Unicode::narrowToWide("Unable to withdraw the QA component stack. Check your inventory space."),
+					Unicode::emptyString);
+			}
 		}
 	}
 	else
