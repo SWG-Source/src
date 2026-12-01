@@ -2950,6 +2950,12 @@ static void commandFuncFactoryCrateSplit(Command const &, NetworkId const &actor
 	FactoryObject * const sourceObj = dynamic_cast<FactoryObject*>(NetworkIdManager::getObjectById(target));
 	if (!sourceObj)
 		return;
+	if (sourceObj->getObjVars().hasItem("crafting_qa.componentDispenser"))
+	{
+		LOG("CustomerService", ("Crafting QA: actor %s attempted to split component dispenser %s",
+			actor.getValueString().c_str(), target.getValueString().c_str()));
+		return;
+	}
 
 	CreatureObject * const player = safe_cast<CreatureObject*>(ServerWorld::findObjectByNetworkId(actor));
 	if (!player)
@@ -6413,6 +6419,16 @@ static void commandFuncExtractObject(Command const &, NetworkId const &actor, Ne
 	{
 		WARNING(true, ("commandFuncExtractObject: PB nullptr target"));
 		return;
+	}
+	if (factory->getObjVars().hasItem("crafting_qa.componentDispenser"))
+	{
+		Client const * const client = creature->getClient();
+		if (client == nullptr || !client->isGod() || client->getGodLevel() < 50)
+		{
+			LOG("CustomerService", ("Crafting QA: actor %s denied extraction from component dispenser %s",
+				actor.getValueString().c_str(), target.getValueString().c_str()));
+			return;
+		}
 	}
 
 	Container::ContainerErrorCode error;

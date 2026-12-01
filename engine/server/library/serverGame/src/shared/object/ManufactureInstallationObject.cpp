@@ -64,6 +64,7 @@ const static std::string OBJVAR_OWNER_SKILL("manf.owner_skill");
 const static std::string OBJVAR_OWNER_NAME("manf.owner_name");
 const static std::string OBJVAR_OWNER_STATION_ID("manf.owner_station_id");
 const static std::string OBJVAR_NUM_ITEMS("manf.numItems");
+const static std::string OBJVAR_QA_NO_FACTORY("crafting_qa.noFactory");
 
 //----------------------------------------------------------------------
 
@@ -1160,6 +1161,14 @@ bool ManufactureInstallationObject::transferCraftedIngredientToSchematic(
 		TangibleObject * object = safe_cast<TangibleObject *>(itemId.getObject());
 		if (object != nullptr && object->getCraftedId() == craftedId)
 		{
+			if (object->getObjVars().hasItem(OBJVAR_QA_NO_FACTORY))
+			{
+				LOG("CustomerService", ("Crafting QA: factory %s rejected QA component %s with crafted id %s",
+					getNetworkId().getValueString().c_str(), object->getNetworkId().getValueString().c_str(),
+					craftedId.getValueString().c_str()));
+				continue;
+			}
+
 			// see if the object is a factory or not
 			FactoryObject * crate = dynamic_cast<FactoryObject *>(object);
 			if (crate != nullptr)
@@ -1254,6 +1263,20 @@ const NetworkId & ManufactureInstallationObject::transferTemplateIngredientToSch
 		TangibleObject * object = safe_cast<TangibleObject *>(itemId.getObject());
 		if (object != nullptr)
 		{
+			if (object->getObjVars().hasItem(OBJVAR_QA_NO_FACTORY))
+			{
+				FactoryObject * const qaCrate = dynamic_cast<FactoryObject *>(object);
+				const bool templateMatches = (qaCrate != nullptr && qaCrate->getCount() > 0 &&
+					qaCrate->getContainedObjectTemplate() == &componentTemplate) ||
+					(qaCrate == nullptr && object->getObjectTemplate() == &componentTemplate);
+				if (templateMatches)
+				{
+					LOG("CustomerService", ("Crafting QA: factory %s rejected QA template component %s",
+						getNetworkId().getValueString().c_str(), object->getNetworkId().getValueString().c_str()));
+				}
+				continue;
+			}
+
 			// see if the object is a factory or not
 			FactoryObject * crate = dynamic_cast<FactoryObject *>(object);
 			if (crate != nullptr && crate->getCount() > 0)
