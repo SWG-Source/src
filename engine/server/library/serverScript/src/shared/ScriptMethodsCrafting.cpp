@@ -42,6 +42,10 @@
 
 using namespace JNIWrappersNamespace;
 
+namespace
+{
+	char const * const cms_qaSyntheticClothDispenserTemplate = "object/factory/crafting_qa_dispenser_synthetic_cloth.iff";
+}
 
 // ======================================================================
 
@@ -2808,12 +2812,7 @@ jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv 
 		source->setExperimentAttributeLimits(*experiment, minimum, maximum, maximum);
 	}
 
-	ServerObject * object = nullptr;
-	ServerFactoryObjectTemplate const * crateTemplate = draft->getCrateObjectTemplate();
-	if (crateTemplate != nullptr)
-		object = ServerWorld::createNewObject(*crateTemplate, *destinationObject, false);
-	else
-		object = ServerWorld::createNewObject("object/factory/base/base_factory.iff", *destinationObject, false);
+	ServerObject * const object = ServerWorld::createNewObject(cms_qaSyntheticClothDispenserTemplate, *destinationObject, false);
 
 	FactoryObject * const dispenser = dynamic_cast<FactoryObject *>(object);
 	if (dispenser == nullptr)

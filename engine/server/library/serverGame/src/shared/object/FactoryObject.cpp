@@ -605,7 +605,8 @@ bool FactoryObject::addObject()
 			TangibleObject * object = manufactureObject();
 			if (object != nullptr)
 			{
-				setObjectName(object->getObjectName());
+				if (!getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
+					setObjectName(object->getObjectName());
 				setComplexity(object->getComplexity());
 
 				incrementCount(1);
