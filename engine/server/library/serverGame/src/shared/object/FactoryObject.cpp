@@ -1580,7 +1580,9 @@ FactoryObject * FactoryObject::makeCopy(ServerObject & destination, int count,
 	else
 		newFactory->setCreatorId(getOwnerId());
 
-	if (!getAssignedObjectName().empty())
+	if (getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
+		newFactory->setObjectName(getObjectName());
+	else if (!getAssignedObjectName().empty())
 		newFactory->setObjectName(getAssignedObjectName());
 
 	// update the new factory's attributes
