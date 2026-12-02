@@ -2950,21 +2950,34 @@ static void commandFuncFactoryCrateSplit(Command const &, NetworkId const &actor
 	FactoryObject * const sourceObj = dynamic_cast<FactoryObject*>(NetworkIdManager::getObjectById(target));
 	if (!sourceObj)
 		return;
-	if (sourceObj->getObjVars().hasItem("crafting_qa.componentDispenser"))
-	{
-		LOG("CustomerService", ("Crafting QA: actor %s attempted to split component dispenser %s",
-			actor.getValueString().c_str(), target.getValueString().c_str()));
-		return;
-	}
+	bool const qaComponentDispenser = sourceObj->getObjVars().hasItem("crafting_qa.componentDispenser");
 
 	CreatureObject * const player = safe_cast<CreatureObject*>(ServerWorld::findObjectByNetworkId(actor));
 	if (!player)
 		return;
+	if (qaComponentDispenser)
+	{
+		Client const * const client = player->getClient();
+		if (client == nullptr || !client->isGod() || client->getGodLevel() < 50)
+		{
+			LOG("CustomerService", ("Crafting QA: actor %s denied split of component dispenser %s batch=%s",
+				actor.getValueString().c_str(), target.getValueString().c_str(), sourceObj->getCraftedId().getValueString().c_str()));
+			return;
+		}
+	}
 
 	size_t pos = 0;
 	int32 amount = 0;
 	if (!nextIntParm(params, pos, amount))
 		return;
+	if (qaComponentDispenser && (amount <= 0 || amount > sourceObj->getCount()))
+	{
+		LOG("CustomerService", ("Crafting QA: actor %s denied invalid split amount=%d for component dispenser %s batch=%s count=%d",
+			actor.getValueString().c_str(), amount, target.getValueString().c_str(),
+			sourceObj->getCraftedId().getValueString().c_str(), sourceObj->getCount()));
+		Chat::sendSystemMessage(*player, Unicode::narrowToWide("Invalid QA component dispenser split quantity."), Unicode::emptyString);
+		return;
+	}
 	const CachedNetworkId destContainerId(nextOidParm(params, pos));
 	ServerObject * destContainer = safe_cast<ServerObject *>(destContainerId.getObject());
 	if (destContainer == nullptr || ContainerInterface::getVolumeContainer(*destContainer) == nullptr)
@@ -2978,10 +2991,29 @@ static void commandFuncFactoryCrateSplit(Command const &, NetworkId const &actor
 	{
 		ContainerInterface::sendContainerMessageToClient(*player, error, sourceObj);
 	}
-	else if (sourceObj->makeCopy(*destContainer, amount) == nullptr)
+	else
 	{
-		ContainerInterface::sendContainerMessageToClient(*player, Container::CEC_Full,
-			destContainer);
+		int const originalCount = sourceObj->getCount();
+		FactoryObject * const splitFactory = sourceObj->makeCopy(*destContainer, amount);
+		if (splitFactory == nullptr)
+		{
+			if (qaComponentDispenser)
+			{
+				LOG("CustomerService", ("Crafting QA: actor %s failed split amount=%d for component dispenser %s batch=%s destination=%s",
+					actor.getValueString().c_str(), amount, target.getValueString().c_str(),
+					sourceObj->getCraftedId().getValueString().c_str(), destContainer->getNetworkId().getValueString().c_str()));
+			}
+			ContainerInterface::sendContainerMessageToClient(*player, Container::CEC_Full,
+				destContainer);
+		}
+		else if (qaComponentDispenser)
+		{
+			LOG("CustomerService", ("Crafting QA: actor %s split component dispenser %s batch=%s amount=%d sourceRemaining=%d newDispenser=%s newCount=%d destination=%s",
+				actor.getValueString().c_str(), target.getValueString().c_str(),
+				splitFactory->getCraftedId().getValueString().c_str(), amount, originalCount - amount,
+				splitFactory->getNetworkId().getValueString().c_str(), splitFactory->getCount(),
+				destContainer->getNetworkId().getValueString().c_str()));
+		}
 	}
 }
 
