@@ -44,7 +44,7 @@ using namespace JNIWrappersNamespace;
 
 namespace
 {
-	char const * const cms_qaSyntheticClothDispenserTemplate = "object/factory/crafting_qa_dispenser_synthetic_cloth.iff";
+	char const * const cms_qaComponentDispenserTemplatePrefix = "object/factory/crafting_qa_dispenser_";
 }
 
 // ======================================================================
@@ -115,7 +115,7 @@ namespace ScriptMethodsCraftingNamespace
 	jboolean     JNICALL setSkillModSockets(JNIEnv *env, jobject self, jlong target, jint sockets);
 	jlong        JNICALL makeCraftedItem(JNIEnv *env, jobject self, jstring draftSchematic, jfloat qualityPercent, jlong container);
 	jlong        JNICALL createFactoryCrate(JNIEnv *env, jobject self, jlong manufacturingSchematic, jint count, jlong destination);
-	jlong        JNICALL createQaComponentDispenser(JNIEnv *env, jobject self, jstring draftSchematic, jint capacity, jlong destination);
+	jlong        JNICALL createQaComponentDispenser(JNIEnv *env, jobject self, jstring draftSchematic, jstring dispenserTemplate, jint capacity, jlong destination);
 	jobject      JNICALL getSchematicData(JNIEnv *env, jobject self, jlong manufacturingSchematic);
 	jobject      JNICALL getDraftSchematicData(JNIEnv *env, jobject self, jstring draftSchematic);
 	jobject      JNICALL getDraftSchematicDataCrc(JNIEnv *env, jobject self, jint draftSchematicCrc);
@@ -178,7 +178,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_setSkillModSockets", "(JI)Z", setSkillModSockets),
 	JF("_makeCraftedItem", "(Ljava/lang/String;FJ)J", makeCraftedItem),
 	JF("_createFactoryCrate", "(JIJ)J", createFactoryCrate),
-	JF("_createQaComponentDispenser", "(Ljava/lang/String;IJ)J", createQaComponentDispenser),
+	JF("_createQaComponentDispenser", "(Ljava/lang/String;Ljava/lang/String;IJ)J", createQaComponentDispenser),
 	JF("_getSchematicData", "(J)Lscript/draft_schematic;", getSchematicData),
 	JF("getSchematicData", "(Ljava/lang/String;)Lscript/draft_schematic;", getDraftSchematicData),
 	JF("getSchematicData", "(I)Lscript/draft_schematic;", getDraftSchematicDataCrc),
@@ -2765,14 +2765,31 @@ jlong JNICALL ScriptMethodsCraftingNamespace::createFactoryCrate(JNIEnv * /*env*
 
 //----------------------------------------------------------------------
 
-jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv * /*env*/, jobject /*self*/, jstring draftSchematic, jint capacity, jlong destination)
+jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv * /*env*/, jobject /*self*/, jstring draftSchematic, jstring dispenserTemplate, jint capacity, jlong destination)
 {
-	if (draftSchematic == 0 || destination == 0 || capacity <= 0)
+	if (draftSchematic == 0 || dispenserTemplate == 0 || destination == 0 || capacity <= 0)
 		return 0;
 
 	JavaStringParam jDraftSchematic(draftSchematic);
 	std::string draftSchematicName;
 	if (!JavaLibrary::convert(jDraftSchematic, draftSchematicName))
+		return 0;
+
+	JavaStringParam jDispenserTemplate(dispenserTemplate);
+	std::string dispenserTemplateName;
+	if (!JavaLibrary::convert(jDispenserTemplate, dispenserTemplateName))
+		return 0;
+
+	std::string const templatePrefix(cms_qaComponentDispenserTemplatePrefix);
+	std::string const templateSuffix(".iff");
+	if (dispenserTemplateName.size() <= templatePrefix.size() + templateSuffix.size() ||
+		dispenserTemplateName.compare(0, templatePrefix.size(), templatePrefix) != 0 ||
+		dispenserTemplateName.compare(dispenserTemplateName.size() - templateSuffix.size(), templateSuffix.size(), templateSuffix) != 0)
+		return 0;
+
+	std::string const templateKey = dispenserTemplateName.substr(
+		templatePrefix.size(), dispenserTemplateName.size() - templatePrefix.size() - templateSuffix.size());
+	if (templateKey.empty() || templateKey.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos)
 		return 0;
 
 	DraftSchematicObject const * draft = DraftSchematicObject::getSchematic(draftSchematicName);
@@ -2812,7 +2829,7 @@ jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv 
 		source->setExperimentAttributeLimits(*experiment, minimum, maximum, maximum);
 	}
 
-	ServerObject * const object = ServerWorld::createNewObject(cms_qaSyntheticClothDispenserTemplate, *destinationObject, false);
+	ServerObject * const object = ServerWorld::createNewObject(dispenserTemplateName, *destinationObject, false);
 
 	FactoryObject * const dispenser = dynamic_cast<FactoryObject *>(object);
 	if (dispenser == nullptr)
