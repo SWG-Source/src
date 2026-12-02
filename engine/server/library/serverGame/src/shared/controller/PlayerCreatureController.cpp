@@ -2042,6 +2042,7 @@ void PlayerCreatureController::handleObjectMenuRequest(MessageQueueObjectMenuReq
 				if (scriptObject)
 				{
 					static const int move_type           = RadialMenuManager::getMenuTypeByName ("ITEM_MOVE");
+					static const int split_type          = RadialMenuManager::getMenuTypeByName ("SPLIT");
 					static const int move_forward_type   = RadialMenuManager::getMenuTypeByName ("ITEM_MOVE_FORWARD");
 					static const int move_back_type      = RadialMenuManager::getMenuTypeByName ("ITEM_MOVE_BACK");
 					static const int move_left_type      = RadialMenuManager::getMenuTypeByName ("ITEM_MOVE_LEFT");
@@ -2149,6 +2150,17 @@ void PlayerCreatureController::handleObjectMenuRequest(MessageQueueObjectMenuReq
 					IGNORE_RETURN(scriptObject->trigAllScripts(Scripting::TRIG_OBJECT_MENU_REQUEST, params));
 
 					RadialMenuManager::DataVector resultMenuInfo (params.getObjectMenuRequestDataArrayParam(1));
+					if (target->getObjVars().hasItem("crafting_qa.componentDispenser"))
+					{
+						RadialMenuManager::DataVector::iterator splitIterator = resultMenuInfo.begin();
+						while (splitIterator != resultMenuInfo.end())
+						{
+							if (splitIterator->m_menuItemType == split_type)
+								splitIterator = resultMenuInfo.erase(splitIterator);
+							else
+								++splitIterator;
+						}
+					}
 					RadialMenuManager::DataVector::iterator it;
 					for(it = resultMenuInfo.begin(); it != resultMenuInfo.end(); ++it)
 					{
