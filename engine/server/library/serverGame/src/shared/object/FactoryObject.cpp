@@ -1581,7 +1581,15 @@ FactoryObject * FactoryObject::makeCopy(ServerObject & destination, int count,
 		newFactory->setCreatorId(getOwnerId());
 
 	if (getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
-		newFactory->setObjectName(getObjectName());
+	{
+		if (getObjectNameStringId().isValid())
+			newFactory->setObjectNameStringId(getObjectNameStringId());
+		else
+			newFactory->setObjectName(getObjectName());
+
+		if (getDescriptionStringId().isValid())
+			newFactory->setDescriptionStringId(getDescriptionStringId());
+	}
 	else if (!getAssignedObjectName().empty())
 		newFactory->setObjectName(getAssignedObjectName());
 
