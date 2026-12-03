@@ -6453,7 +6453,6 @@ static void commandFuncExtractObject(Command const &, NetworkId const &actor, Ne
 		return;
 	}
 	bool const qaComponentDispenser = factory->getObjVars().hasItem("crafting_qa.componentDispenser");
-	int requestedCount = 1;
 	if (qaComponentDispenser)
 	{
 		Client const * const client = creature->getClient();
@@ -6463,57 +6462,31 @@ static void commandFuncExtractObject(Command const &, NetworkId const &actor, Ne
 				actor.getValueString().c_str(), target.getValueString().c_str()));
 			return;
 		}
-
-		if (!params.empty())
-		{
-			size_t position = 0;
-			int32 parsedCount = 0;
-			if (!nextIntParm(params, position, parsedCount) || parsedCount <= 0)
-			{
-				Chat::sendSystemMessage(*creature, Unicode::narrowToWide("Invalid QA component withdrawal quantity."), Unicode::emptyString);
-				return;
-			}
-			requestedCount = parsedCount;
-		}
-
-		if (requestedCount > factory->getCount())
-		{
-			Chat::sendSystemMessage(*creature,
-				Unicode::narrowToWide(FormattedString<256>().sprintf("Unable to withdraw %d QA components; only %d remain.", requestedCount, factory->getCount())),
-				Unicode::emptyString);
-			return;
-		}
-
 	}
 
 	Container::ContainerErrorCode error;
 	if (creature->canManipulateObject(*factory, false, true, true, 10.0f, error))
 	{
 		int extractedCount = 0;
-		if (qaComponentDispenser)
-		{
-			if (factory->removeQaObjectStack(*creature->getInventory(), requestedCount))
-				extractedCount = requestedCount;
-		}
-		else if (factory->removeObject(*creature->getInventory()))
+		if (factory->removeObject(*creature->getInventory()))
 		{
 			extractedCount = 1;
 		}
 
 		if (qaComponentDispenser)
 		{
-			LOG("CustomerService", ("Crafting QA: actor %s extracted %d of %d requested items from component dispenser %s; remaining=%d",
-				actor.getValueString().c_str(), extractedCount, requestedCount, target.getValueString().c_str(), factory->getCount()));
-			if (extractedCount == requestedCount)
+			LOG("CustomerService", ("Crafting QA: actor %s extracted %d item from component dispenser %s; remaining=%d",
+				actor.getValueString().c_str(), extractedCount, target.getValueString().c_str(), factory->getCount()));
+			if (extractedCount == 1)
 			{
 				Chat::sendSystemMessage(*creature,
-					Unicode::narrowToWide(FormattedString<256>().sprintf("Withdrew one stack of %d identical 100%%-quality QA components.", requestedCount)),
+					Unicode::narrowToWide("Withdrew one identical 100%-quality QA component."),
 					Unicode::emptyString);
 			}
 			else
 			{
 				Chat::sendSystemMessage(*creature,
-					Unicode::narrowToWide("Unable to withdraw the QA component stack. Check your inventory space."),
+					Unicode::narrowToWide("Unable to withdraw the QA component. Check your inventory space."),
 					Unicode::emptyString);
 			}
 		}
