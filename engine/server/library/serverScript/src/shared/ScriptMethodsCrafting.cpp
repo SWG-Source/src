@@ -11,6 +11,7 @@
 #include "serverScript/JavaLibrary.h"
 
 #include "UnicodeUtils.h"
+#include "serverGame/Client.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/DraftSchematicObject.h"
@@ -22,6 +23,7 @@
 #include "serverGame/PlayerCreatureController.h"
 #include "serverGame/PlayerObject.h"
 #include "serverGame/ResourceContainerObject.h"
+#include "serverGame/ServerFactoryObjectTemplate.h"
 #include "serverGame/ServerWorld.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptParameters.h"
@@ -40,6 +42,10 @@
 
 using namespace JNIWrappersNamespace;
 
+namespace
+{
+	char const * const cms_qaComponentDispenserTemplatePrefix = "object/factory/crafting_qa_dispenser_";
+}
 
 // ======================================================================
 
@@ -108,6 +114,8 @@ namespace ScriptMethodsCraftingNamespace
 	jint         JNICALL getSkillModSockets(JNIEnv *env, jobject self, jlong target);
 	jboolean     JNICALL setSkillModSockets(JNIEnv *env, jobject self, jlong target, jint sockets);
 	jlong        JNICALL makeCraftedItem(JNIEnv *env, jobject self, jstring draftSchematic, jfloat qualityPercent, jlong container);
+	jlong        JNICALL createFactoryCrate(JNIEnv *env, jobject self, jlong manufacturingSchematic, jint count, jlong destination);
+	jlong        JNICALL createQaComponentDispenser(JNIEnv *env, jobject self, jstring draftSchematic, jstring dispenserTemplate, jint capacity, jlong destination);
 	jobject      JNICALL getSchematicData(JNIEnv *env, jobject self, jlong manufacturingSchematic);
 	jobject      JNICALL getDraftSchematicData(JNIEnv *env, jobject self, jstring draftSchematic);
 	jobject      JNICALL getDraftSchematicDataCrc(JNIEnv *env, jobject self, jint draftSchematicCrc);
@@ -169,6 +177,8 @@ const JNINativeMethod NATIVES[] = {
 	JF("_getSkillModSockets", "(J)I", getSkillModSockets),
 	JF("_setSkillModSockets", "(JI)Z", setSkillModSockets),
 	JF("_makeCraftedItem", "(Ljava/lang/String;FJ)J", makeCraftedItem),
+	JF("_createFactoryCrate", "(JIJ)J", createFactoryCrate),
+	JF("_createQaComponentDispenser", "(Ljava/lang/String;Ljava/lang/String;IJ)J", createQaComponentDispenser),
 	JF("_getSchematicData", "(J)Lscript/draft_schematic;", getSchematicData),
 	JF("getSchematicData", "(Ljava/lang/String;)Lscript/draft_schematic;", getDraftSchematicData),
 	JF("getSchematicData", "(I)Lscript/draft_schematic;", getDraftSchematicDataCrc),
@@ -2700,6 +2710,160 @@ jlong JNICALL ScriptMethodsCraftingNamespace::makeCraftedItem(JNIEnv *env, jobje
 
 	return (prototype->getNetworkId()).getValue();
 }	// JavaLibrary::makeCraftedItem
+
+//----------------------------------------------------------------------
+
+jlong JNICALL ScriptMethodsCraftingNamespace::createFactoryCrate(JNIEnv * /*env*/, jobject /*self*/, jlong manufacturingSchematic, jint count, jlong destination)
+{
+	if (manufacturingSchematic == 0 || destination == 0 || count <= 0)
+		return 0;
+
+	ManufactureSchematicObject * source = nullptr;
+	if (!JavaLibrary::getObject(manufacturingSchematic, source))
+		return 0;
+
+	ServerObject * destinationObject = nullptr;
+	if (!JavaLibrary::getObject(destination, destinationObject))
+		return 0;
+
+	DraftSchematicObject const * draftSchematic = DraftSchematicObject::getSchematic(source->getDraftSchematic());
+	if (draftSchematic == nullptr || draftSchematic->getItemsPerContainer() <= 0 || count > draftSchematic->getItemsPerContainer())
+		return 0;
+
+	ServerObject * object = nullptr;
+	ServerFactoryObjectTemplate const * crateTemplate = draftSchematic->getCrateObjectTemplate();
+	if (crateTemplate != nullptr)
+		object = ServerWorld::createNewObject(*crateTemplate, *destinationObject, false);
+	else
+		object = ServerWorld::createNewObject("object/factory/base/base_factory.iff", *destinationObject, false);
+
+	FactoryObject * crate = dynamic_cast<FactoryObject *>(object);
+	if (crate == nullptr)
+	{
+		if (object != nullptr)
+			IGNORE_RETURN(object->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	crate->initialize(*source);
+	crate->setCraftedId(source->getOriginalId());
+	crate->setOwnerId(destinationObject->getOwnerId());
+	crate->setCreatorId(source->getCreatorId());
+	crate->persist();
+
+	for (int item = 0; item < count; ++item)
+	{
+		if (!crate->addObject())
+		{
+			IGNORE_RETURN(crate->permanentlyDestroy(DeleteReasons::SetupFailed));
+			return 0;
+		}
+	}
+
+	return crate->getNetworkId().getValue();
+}
+
+//----------------------------------------------------------------------
+
+jlong JNICALL ScriptMethodsCraftingNamespace::createQaComponentDispenser(JNIEnv * /*env*/, jobject /*self*/, jstring draftSchematic, jstring dispenserTemplate, jint capacity, jlong destination)
+{
+	if (draftSchematic == 0 || dispenserTemplate == 0 || destination == 0 || capacity <= 0)
+		return 0;
+
+	JavaStringParam jDraftSchematic(draftSchematic);
+	std::string draftSchematicName;
+	if (!JavaLibrary::convert(jDraftSchematic, draftSchematicName))
+		return 0;
+
+	JavaStringParam jDispenserTemplate(dispenserTemplate);
+	std::string dispenserTemplateName;
+	if (!JavaLibrary::convert(jDispenserTemplate, dispenserTemplateName))
+		return 0;
+
+	std::string const templatePrefix(cms_qaComponentDispenserTemplatePrefix);
+	std::string const templateSuffix(".iff");
+	if (dispenserTemplateName.size() <= templatePrefix.size() + templateSuffix.size() ||
+		dispenserTemplateName.compare(0, templatePrefix.size(), templatePrefix) != 0 ||
+		dispenserTemplateName.compare(dispenserTemplateName.size() - templateSuffix.size(), templateSuffix.size(), templateSuffix) != 0)
+		return 0;
+
+	std::string const templateKey = dispenserTemplateName.substr(
+		templatePrefix.size(), dispenserTemplateName.size() - templatePrefix.size() - templateSuffix.size());
+	if (templateKey.empty() || templateKey.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos)
+		return 0;
+
+	DraftSchematicObject const * draft = DraftSchematicObject::getSchematic(draftSchematicName);
+	if (draft == nullptr || draft->getCraftedObjectTemplate() == nullptr)
+		return 0;
+
+	ServerObject * destinationObject = nullptr;
+	if (!JavaLibrary::getObject(destination, destinationObject) || ContainerInterface::getVolumeContainer(*destinationObject) == nullptr)
+		return 0;
+
+	Object * const destinationParent = ContainerInterface::getFirstParentInWorld(*destinationObject);
+	if (destinationParent == nullptr)
+		return 0;
+
+	Vector createPosition(destinationParent->getPosition_w());
+	createPosition.y = -100000.0f;
+	ManufactureSchematicObject * const source = ServerWorld::createNewManufacturingSchematic(*draft, createPosition, false);
+	if (source == nullptr)
+		return 0;
+
+	for (int attributeIndex = 0; attributeIndex < draft->getAttribsCount(); ++attributeIndex)
+	{
+		SharedDraftSchematicObjectTemplate::SchematicAttribute const & maximum = draft->getAttribMax(attributeIndex);
+		source->setAttribute(maximum.name, static_cast<float>(maximum.value));
+		source->setResourceMaxAttribute(maximum.name, static_cast<float>(maximum.value));
+	}
+
+	ManufactureObjectInterface::StringIdList const & experimentNames = source->getExperimentAttributeNames();
+	for (ManufactureObjectInterface::StringIdList::const_iterator experiment = experimentNames.begin(); experiment != experimentNames.end(); ++experiment)
+	{
+		float value = 0.0f;
+		float minimum = 0.0f;
+		float maximum = 0.0f;
+		float resourceMaximum = 0.0f;
+		source->getAllExperimentAttributeValues(*experiment, value, minimum, maximum, resourceMaximum);
+		source->setExperimentAttribute(*experiment, maximum);
+		source->setExperimentAttributeLimits(*experiment, minimum, maximum, maximum);
+	}
+
+	ServerObject * const object = ServerWorld::createNewObject(dispenserTemplateName, *destinationObject, false);
+
+	FactoryObject * const dispenser = dynamic_cast<FactoryObject *>(object);
+	if (dispenser == nullptr)
+	{
+		if (object != nullptr)
+			IGNORE_RETURN(object->permanentlyDestroy(DeleteReasons::SetupFailed));
+		IGNORE_RETURN(source->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	dispenser->initialize(*source);
+	dispenser->setCraftedId(source->getOriginalId());
+	dispenser->setOwnerId(destinationObject->getOwnerId());
+	dispenser->setCreatorId(destinationObject->getOwnerId());
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.item", 1));
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.componentDispenser", 1));
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.noFactory", 1));
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.batchId", source->getOriginalId().getValueString()));
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.draftSchematic", draftSchematicName));
+	IGNORE_RETURN(dispenser->setObjVarItem("crafting_qa.capacity", static_cast<int>(capacity)));
+
+	if (!dispenser->addObject())
+	{
+		IGNORE_RETURN(dispenser->permanentlyDestroy(DeleteReasons::SetupFailed));
+		IGNORE_RETURN(source->permanentlyDestroy(DeleteReasons::SetupFailed));
+		return 0;
+	}
+
+	dispenser->setCount(capacity);
+	dispenser->persist();
+	NetworkId const dispenserId = dispenser->getNetworkId();
+	IGNORE_RETURN(source->permanentlyDestroy(DeleteReasons::Consumed));
+	return dispenserId.getValue();
+}
 
 //----------------------------------------------------------------------
 

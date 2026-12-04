@@ -51,6 +51,10 @@ const static std::string OBJVAR_ATTRIBUTES("crafting_attributes");
 const static std::string OBJVAR_DRAFT_SCHEMATIC("draftSchematic");
 const static std::string OBJVAR_APPEARANCE_DATA("appearanceData");
 const static std::string OBJVAR_CUSTOM_APPEARANCE("customAppearance");
+const static std::string OBJVAR_QA_COMPONENT_DISPENSER("crafting_qa.componentDispenser");
+const static std::string OBJVAR_QA_ITEM("crafting_qa.item");
+const static std::string OBJVAR_QA_NO_FACTORY("crafting_qa.noFactory");
+const static std::string OBJVAR_QA_BATCH_ID("crafting_qa.batchId");
 
 static const StringId STRING_ID_CANT_DELETE("system_msg", "cant_delete_crafting_factory");
 static const StringId STRING_ID_CANT_SPLIT("system_msg", "cant_split_crate");
@@ -600,7 +604,8 @@ bool FactoryObject::addObject()
 			TangibleObject * object = manufactureObject();
 			if (object != nullptr)
 			{
-				setObjectName(object->getObjectName());
+				if (!getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
+					setObjectName(object->getObjectName());
 				setComplexity(object->getComplexity());
 
 				incrementCount(1);
@@ -645,6 +650,8 @@ bool FactoryObject::removeObject(ServerObject & destination)
 	if (!isFactoryOk())
 		return false;
 
+	const bool qaComponentDispenser = getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER);
+
 	if (getCount() > 0 && ContainerInterface::getVolumeContainer(destination) != nullptr)
 	{
 		if (!getLoadContents())
@@ -666,7 +673,7 @@ bool FactoryObject::removeObject(ServerObject & destination)
 		{
 			// new style factory
 			TangibleObject * object = nullptr;
-			if (getCount() > 1)
+			if (getCount() > 1 || qaComponentDispenser)
 			{
 				object = manufactureObject();
 			}
@@ -718,7 +725,7 @@ bool FactoryObject::removeObject(ServerObject & destination)
 						LOG("CustomerService", ("Crafting:removed object %s from crate %s to container %s of player %s. Crate count = %d", object->getNetworkId().getValueString().c_str(), getNetworkId().getValueString().c_str(), destination.getNetworkId().getValueString().c_str(), PlayerObject::getAccountDescription(parent->getNetworkId()).c_str(), getCount()));
 					else
 						LOG("CustomerService", ("Crafting:removed object %s from crate %s to container %s. Crate count = %d", object->getNetworkId().getValueString().c_str(), getNetworkId().getValueString().c_str(), destination.getNetworkId().getValueString().c_str(), getCount()));
-					if (getCount() == 0)
+					if (getCount() == 0 && !qaComponentDispenser)
 					{
 						LOG("CustomerService", ("Crafting:destroying empty crate %s owned by %s", getNetworkId().getValueString().c_str(), PlayerObject::getAccountDescription(getOwnerId()).c_str()));
 						permanentlyDestroy(DeleteReasons::Consumed);
@@ -904,7 +911,7 @@ TangibleObject * FactoryObject::manufactureObject()
 		return nullptr;
 	}
 
-	if (!getAssignedObjectName().empty())
+	if (!getAssignedObjectName().empty() && !getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
 		object->setObjectName(getAssignedObjectName());
 
 	// set the object appearance
@@ -924,6 +931,13 @@ TangibleObject * FactoryObject::manufactureObject()
 		object->setCreatorId(getCreatorId());
 	else
 		object->setCreatorId(getOwnerId());
+
+	if (getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
+	{
+		IGNORE_RETURN(object->setObjVarItem(OBJVAR_QA_ITEM, 1));
+		IGNORE_RETURN(object->setObjVarItem(OBJVAR_QA_NO_FACTORY, 1));
+		IGNORE_RETURN(object->setObjVarItem(OBJVAR_QA_BATCH_ID, getCraftedId().getValueString()));
+	}
 
 	// set the creator xp type from the schematic template
 	const ServerObjectTemplate * schematicTemplate = safe_cast<const
@@ -1502,7 +1516,17 @@ FactoryObject * FactoryObject::makeCopy(ServerObject & destination, int count,
 	else
 		newFactory->setCreatorId(getOwnerId());
 
-	if (!getAssignedObjectName().empty())
+	if (getObjVars().hasItem(OBJVAR_QA_COMPONENT_DISPENSER))
+	{
+		if (getObjectNameStringId().isValid())
+			newFactory->setObjectNameStringId(getObjectNameStringId());
+		else
+			newFactory->setObjectName(getObjectName());
+
+		if (getDescriptionStringId().isValid())
+			newFactory->setDescriptionStringId(getDescriptionStringId());
+	}
+	else if (!getAssignedObjectName().empty())
 		newFactory->setObjectName(getAssignedObjectName());
 
 	// update the new factory's attributes
