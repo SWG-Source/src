@@ -480,6 +480,18 @@ void Client::addControlledObject(ServerObject &object) {
 
     //finally set a pointer to the Client object on the object
     object.setClient(*this);
+
+    // Ground-scene player ships use the normal network trigger volumes for
+    // atmospheric observation.  Seed their membership when control is added
+    // so a ship that only rotates after launch does not retain the pilot's old
+    // observation set until it expires.  A later position update will continue
+    // through the same ServerWorld movement path normally.
+    ShipObject const * const controlledShip = object.asShipObject();
+    if (!ServerWorld::isSpaceScene() && object.isInWorld() && controlledShip && controlledShip->isPlayerShip()) {
+        Vector const position = object.getPosition_w();
+        ServerWorld::moveObject(object, position, position);
+    }
+
     ObserveTracker::onObjectControlled(*this, object, m_previousObservedObjects);
 
     // Any objects to be re-controlled have been at this point, so clean up any old objects that are no longer observed
