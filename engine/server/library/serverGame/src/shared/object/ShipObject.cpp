@@ -36,6 +36,7 @@
 #include "serverGame/ShipComponentDataShield.h"
 #include "serverGame/ShipComponentDataWeapon.h"
 #include "serverGame/ShipController.h"
+#include "serverGame/TriggerVolume.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptParameters.h"
 #include "sharedFoundation/BitArray.h"
@@ -366,7 +367,8 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_movementPercent(1.0f),
 	m_invulnerabilityTimer(0.f),
 	m_boosterAvailableTimer(new Timer(0.0f)),
-	m_fastestWeaponProjectileSpeed(0.0f)
+	m_fastestWeaponProjectileSpeed(0.0f),
+	m_triggerVolumeEntered()
 {
 	m_weaponRefireTimers = new Timer[ShipChassisSlotType::cms_numWeaponIndices];
 
@@ -405,6 +407,18 @@ ShipObject::~ShipObject()
 	//-- This must be the first line in the destructor to invalidate any watchers watching this object
 	nullWatchers();
 
+	// A ship should have been removed from every trigger volume before destruction.
+	// Clean up any stale memberships so a volume cannot retain a dangling pointer.
+	for (std::set<TriggerVolume *>::const_iterator i = m_triggerVolumeEntered.begin(); i != m_triggerVolumeEntered.end(); ++i)
+	{
+		WARNING(true, ("ShipObject (%s) being destroyed but hasn't been removed from TriggerVolume (%s) owned by (%s)",
+			getDebugInformation().c_str(),
+			(*i)->getName().c_str(),
+			(*i)->getOwner().getDebugInformation().c_str()));
+
+		(*i)->objectDestroyed(*this);
+	}
+
 	delete m_boosterAvailableTimer;
 	m_boosterAvailableTimer = nullptr;
 	
@@ -422,6 +436,33 @@ ShipObject::~ShipObject()
 
 	delete m_autoAggroImmuneTimer;
 	delete m_turretWeaponIndices;
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onAddedToTriggerVolume(TriggerVolume & triggerVolume)
+{
+	WARNING(!isInWorld(), ("ShipObject (%s) not in world but being added to TriggerVolume (%s) owned by (%s)",
+		getDebugInformation().c_str(),
+		triggerVolume.getName().c_str(),
+		triggerVolume.getOwner().getDebugInformation().c_str()));
+
+	IGNORE_RETURN(m_triggerVolumeEntered.insert(&triggerVolume));
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onRemovedFromTriggerVolume(TriggerVolume & triggerVolume)
+{
+	// Do not dereference triggerVolume here; this can be called by its destructor.
+	IGNORE_RETURN(m_triggerVolumeEntered.erase(&triggerVolume));
+}
+
+// ----------------------------------------------------------------------
+
+const std::set<TriggerVolume *> * ShipObject::getTriggerVolumeEntered() const
+{
+	return &m_triggerVolumeEntered;
 }
 
 // ----------------------------------------------------------------------
