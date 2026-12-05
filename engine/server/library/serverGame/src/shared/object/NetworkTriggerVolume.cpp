@@ -6,6 +6,7 @@
 #include "serverGame/FirstServerGame.h"
 #include "NetworkTriggerVolume.h"
 
+#include "serverGame/ConfigServerGame.h"
 #include "serverGame/ObserveTracker.h"
 #include "serverGame/ServerObject.h"
 
@@ -39,7 +40,14 @@ void NetworkTriggerVolume::virtualOnEnter(ServerObject& object)
 
 	Client *client = object.getClient();
 	if (client)
+	{
+		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && object.asShipObject(),
+			("atmospheric ground observation enter: ship=%s object=%s radius=%g\n",
+			object.getNetworkId().getValueString().c_str(),
+			getOwner().getNetworkId().getValueString().c_str(),
+			getRadius()));
 		ObserveTracker::onClientEnteredNetworkTriggerVolume(*client, *this);
+	}
 }
 
 //-----------------------------------------------------------------------
@@ -48,7 +56,14 @@ void NetworkTriggerVolume::virtualOnExit(ServerObject& object)
 {
 	Client *client = object.getClient();
 	if (client)
+	{
+		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && object.asShipObject(),
+			("atmospheric ground observation exit: ship=%s object=%s radius=%g\n",
+			object.getNetworkId().getValueString().c_str(),
+			getOwner().getNetworkId().getValueString().c_str(),
+			getRadius()));
 		ObserveTracker::onClientExitedNetworkTriggerVolume(*client, *this);
+	}
 }
 
 //-----------------------------------------------------------------------

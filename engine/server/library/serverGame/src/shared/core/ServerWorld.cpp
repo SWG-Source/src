@@ -368,7 +368,21 @@ void ServerWorldNamespace::issueCollisionFarWarpWarning(Object const &object, Ve
 
 bool isRelevantToTriggerVolumes(Object const &object)
 {
-	return object.getObjectTemplate()->getId() == ServerCreatureObjectTemplate::ServerCreatureObjectTemplate_tag;
+	if (object.getObjectTemplate()->getId() == ServerCreatureObjectTemplate::ServerCreatureObjectTemplate_tag)
+		return true;
+
+	// Player ships normally use SpaceVisibilityManager, but atmospheric flight
+	// controls a player ship in a ground scene.  Let that controlled ship enter
+	// the normal ground network trigger volumes so observation follows the ship
+	// instead of expiring after the contained pilot leaves those volumes.
+	if (!ServerWorld::isSpaceScene())
+	{
+		ServerObject const * const serverObject = object.asServerObject();
+		ShipObject const * const shipObject = serverObject ? serverObject->asShipObject() : 0;
+		return shipObject && shipObject->isPlayerShip() && serverObject->getClient();
+	}
+
+	return false;
 }
 
 // ----------------------------------------------------------------------
