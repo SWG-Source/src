@@ -18,14 +18,18 @@
 #include "serverGame/ServerShipObjectInterface.h"
 #include "serverGame/ShipObject.h"
 #include "serverGame/ShipTurretTargetingSystem.h"
+#include "sharedFoundation/Clock.h"
 #include "sharedGame/ShipDynamicsModel.h"
 #include "sharedLog/Log.h"
 #include "sharedMathArchive/TransformArchive.h"
 #include "sharedNetworkMessages/MessageQueueGenericValueType.h"
 #include "sharedNetworkMessages/MessageQueueNetworkId.h"
+#include "sharedNetworkMessages/MessageQueueUpdateShipOnCollision.h"
+#include "sharedNetworkMessages/ShipDamageMessage.h"
 #include "sharedNetworkMessages/ShipUpdateTransformMessage.h"
 #include "sharedObject/NetworkIdManager.h"
 
+#include <algorithm>
 #include <set>
 
 // ======================================================================
@@ -64,6 +68,7 @@ ShipController::ShipController(ShipObject * newOwner) :
 	m_attackTargetDecayTimer(new Timer(static_cast<float>(s_maxTargetAge))),
 	m_enemyCheckQueued(false),
 	m_turretTargetingSystem(nullptr),
+	m_lastAtmosphericCollisionDamageTime(0),
 	m_dockedByList(new DockedByList),
 	m_aiTargetingMeList(new CachedNetworkIdList)
 {
@@ -240,6 +245,44 @@ void ShipController::handleMessage (const int message, const float value, const 
 		{
 			const MessageQueueGenericValueType<int> * const msg = NON_NULL (dynamic_cast<const MessageQueueGenericValueType<int> *>(data));
 			owner->setPilotLookAtTargetSlot (static_cast<ShipChassisSlotType::Type>(msg->getValue()));
+		}
+		break;
+
+	case CM_updateShipOnCollision:
+		{
+			MessageQueueUpdateShipOnCollision const * const msg = dynamic_cast<MessageQueueUpdateShipOnCollision const *>(data);
+			if (!msg || !ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled() || !owner->getObjVars().hasItem("atmosphericFlight.active"))
+				break;
+
+			uint32 const now = Clock::timeMs();
+			if (m_lastAtmosphericCollisionDamageTime != 0 && now - m_lastAtmosphericCollisionDamageTime < 500)
+				break;
+
+			float const impactStrength = clamp(0.0f, msg->getClampedStrengthOfImpact(), 1.0f);
+			float const maximumMass = owner->getChassisComponentMassMaximum();
+			float const maximumHitPoints = owner->getMaximumChassisHitPoints();
+			float const currentHitPoints = owner->getCurrentChassisHitPoints();
+			if (impactStrength <= 0.01f || maximumMass <= 0.0f || maximumHitPoints <= 1.0f || currentHitPoints <= 1.0f)
+				break;
+
+			// Normalize mass and impact speed so differently-sized chassis take a comparable
+			// percentage of hull damage. Destruction remains part of the later combat phase;
+			// this development-gated implementation cannot reduce the chassis below 1 HP.
+			float const massFraction = clamp(0.0f, owner->getChassisComponentMassCurrent() / maximumMass, 1.0f);
+			float const damage = maximumHitPoints * massFraction * impactStrength;
+			float const newHitPoints = std::max(1.0f, currentHitPoints - damage);
+			if (newHitPoints >= currentHitPoints || !owner->setCurrentChassisHitPoints(newHitPoints))
+				break;
+
+			m_lastAtmosphericCollisionDamageTime = now;
+			ShipDamageMessage shipDamage(NetworkId::cms_invalid, owner->getPosition_w(), currentHitPoints - newHitPoints);
+			MessageQueueGenericValueType<ShipDamageMessage> * const damageMessage = new MessageQueueGenericValueType<ShipDamageMessage>(shipDamage);
+			appendMessage(CM_shipDamageMessage, 0.0f, damageMessage,
+				GameControllerMessageFlags::SEND |
+				GameControllerMessageFlags::RELIABLE |
+				GameControllerMessageFlags::DEST_AUTH_CLIENT);
+			LOG("atmospheric_flight", ("COLLISION_DAMAGE|SHIP:%s|STRENGTH:%1.3f|DAMAGE:%1.1f|HP:%1.1f",
+				owner->getNetworkId().getValueString().c_str(), impactStrength, currentHitPoints - newHitPoints, newHitPoints));
 		}
 		break;
 

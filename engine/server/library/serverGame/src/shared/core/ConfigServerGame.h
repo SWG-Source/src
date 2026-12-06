@@ -578,6 +578,7 @@ class ConfigServerGame
 		const char *    serverLoadLevel;
 
 		int             maxHousingLots;
+		bool            atmosphericFlightCollisionDamageEnabled;
 	};
 
   private:
@@ -1067,6 +1068,7 @@ class ConfigServerGame
 	static const char *     getServerLoadLevel();
 
 	static int              getMaxHousingLots();
+	static bool             getAtmosphericFlightCollisionDamageEnabled();
 };
 
 //-----------------------------------------------------------------------
@@ -3720,6 +3722,13 @@ inline const char *ConfigServerGame::getServerLoadLevel()
 inline int ConfigServerGame::getMaxHousingLots(void)
 {
 	return data->maxHousingLots;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled(void)
+{
+	return data->atmosphericFlightCollisionDamageEnabled;
 }
 
 #endif
