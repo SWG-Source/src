@@ -11,6 +11,7 @@
 #include "UnicodeUtils.h"
 #include "serverGame/AiShipController.h"
 #include "serverGame/Chat.h"
+#include "serverGame/Client.h"
 #include "serverGame/ConfigServerGame.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
@@ -368,7 +369,8 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_invulnerabilityTimer(0.f),
 	m_boosterAvailableTimer(new Timer(0.0f)),
 	m_fastestWeaponProjectileSpeed(0.0f),
-	m_triggerVolumeEntered()
+	m_triggerVolumeEntered(),
+	m_atmosphericControlRestoreSecondsRemaining(0.0f)
 {
 	m_weaponRefireTimers = new Timer[ShipChassisSlotType::cms_numWeaponIndices];
 
@@ -527,12 +529,24 @@ void ShipObject::virtualOnSetAuthority()
 	TangibleObject::virtualOnSetAuthority();
 
 	logAtmosphericFlightLifecycle("authority-acquired");
+
+	// During an intra-scene authority transfer the destination receives the
+	// pending Client before the SetAuthoritativeMessage.  The Client's first
+	// attempt to attach therefore sees a non-authoritative pilot and is
+	// rejected.  Restore control after the complete ship containment hierarchy
+	// has become authoritative, with a short retry window for message ordering.
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && isInWorld())
+	{
+		m_atmosphericControlRestoreSecondsRemaining = 5.0f;
+		IGNORE_RETURN(restoreAtmosphericClientControl());
+	}
 }
 
 // ----------------------------------------------------------------------
 
 void ShipObject::virtualOnReleaseAuthority()
 {
+	m_atmosphericControlRestoreSecondsRemaining = 0.0f;
 	logAtmosphericFlightLifecycle("authority-released");
 
 	TangibleObject::virtualOnReleaseAuthority();
@@ -584,7 +598,7 @@ void ShipObject::logAtmosphericFlightLifecycle(char const * const event) const
 		return;
 
 	Vector const & position = getPosition_w();
-	LOG("atmospheric_flight", ("Ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u",
+	DEBUG_REPORT_LOG(true, ("Atmospheric ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u\n",
 		event,
 		getNetworkId().getValueString().c_str(),
 		GameServer::getInstance().getProcessId(),
@@ -597,6 +611,49 @@ void ShipObject::logAtmosphericFlightLifecycle(char const * const event) const
 		pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
 		pilot && pilot->getClient() ? "attached" : "none",
 		static_cast<unsigned int>(m_triggerVolumeEntered.size())));
+}
+
+// ----------------------------------------------------------------------
+
+bool ShipObject::restoreAtmosphericClientControl()
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene() || !isInWorld() || !isAuthoritative())
+	{
+		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+		return true;
+	}
+
+	CreatureObject * const pilot = getPilot();
+	if (!pilot || !pilot->isAuthoritative())
+		return false;
+
+	Client * client = pilot->getClient();
+	if (!client)
+		client = GameServer::getInstance().getClient(pilot->getNetworkId());
+
+	if (!client)
+		return false;
+
+	if (!pilot->getClient())
+		IGNORE_RETURN(pilot->checkAndAddClientControl(client));
+
+	if (pilot->getClient() == client && !client->isControlled(getNetworkId()))
+		client->addControlledObject(*this);
+
+	bool const restored = pilot->getClient() == client && getClient() == client && client->isControlled(getNetworkId());
+	if (restored)
+	{
+		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+		DEBUG_REPORT_LOG(true, ("Atmospheric control restored: ship=%s pilot=%s process=%u position=(%.2f,%.2f,%.2f)\n",
+			getNetworkId().getValueString().c_str(),
+			pilot->getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			getPosition_w().x,
+			getPosition_w().y,
+			getPosition_w().z));
+	}
+
+	return restored;
 }
 
 // ----------------------------------------------------------------------
@@ -825,6 +882,28 @@ float ShipObject::alter(float const elapsedTime)
 
 	if (!isInWorld())
 		return TangibleObject::alter(elapsedTime);
+
+	if (m_atmosphericControlRestoreSecondsRemaining > 0.0f)
+	{
+		if (!restoreAtmosphericClientControl())
+		{
+			m_atmosphericControlRestoreSecondsRemaining -= elapsedTime;
+			if (m_atmosphericControlRestoreSecondsRemaining <= 0.0f)
+			{
+				m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+				CreatureObject const * const pilot = getPilot();
+				DEBUG_REPORT_LOG(true, ("Atmospheric control restore timed out: ship=%s pilot=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f)\n",
+					getNetworkId().getValueString().c_str(),
+					pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+					GameServer::getInstance().getProcessId(),
+					isAuthoritative() ? "yes" : "no",
+					isInWorld() ? "yes" : "no",
+					getPosition_w().x,
+					getPosition_w().y,
+					getPosition_w().z));
+			}
+		}
+	}
 
 	if (!m_boosterAvailableTimer->isExpired())
 		m_boosterAvailableTimer->updateNoReset(elapsedTime);

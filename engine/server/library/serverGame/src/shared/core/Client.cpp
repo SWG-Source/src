@@ -490,7 +490,7 @@ void Client::addControlledObject(ServerObject &object) {
     if (!ServerWorld::isSpaceScene() && controlledShip && controlledShip->isPlayerShip()) {
         CreatureObject const * const pilot = controlledShip->getPilot();
         Vector const &position = object.getPosition_w();
-        LOG("atmospheric_flight", ("Client control attached: ship=%s character=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) pilot=%s controlledObjects=%u",
+        DEBUG_REPORT_LOG(true, ("Atmospheric client control attached: ship=%s character=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) pilot=%s controlledObjects=%u\n",
             object.getNetworkId().getValueString().c_str(),
             getCharacterObjectId().getValueString().c_str(),
             GameServer::getInstance().getProcessId(),

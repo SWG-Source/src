@@ -469,6 +469,7 @@ private:
 
 	void constructFromTemplate();
 	void logAtmosphericFlightLifecycle(char const *event) const;
+	bool restoreAtmosphericClientControl();
 
 	//-- Implementation of this function is located in generated/Packager.cpp
 	void addMembersToPackages();
@@ -659,6 +660,7 @@ private:
 	Timer * m_boosterAvailableTimer;
 	float m_fastestWeaponProjectileSpeed;
 	std::set<TriggerVolume *> m_triggerVolumeEntered;
+	float m_atmosphericControlRestoreSecondsRemaining;
 
 private:
 //BPM ShipObject : TangibleObject // Begin persisted members.
