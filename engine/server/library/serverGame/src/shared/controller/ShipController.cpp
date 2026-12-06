@@ -19,6 +19,7 @@
 #include "serverGame/ShipObject.h"
 #include "serverGame/ShipTurretTargetingSystem.h"
 #include "sharedFoundation/Clock.h"
+#include "sharedGame/SharedObjectTemplate.h"
 #include "sharedGame/ShipDynamicsModel.h"
 #include "sharedLog/Log.h"
 #include "sharedMathArchive/TransformArchive.h"
@@ -251,7 +252,11 @@ void ShipController::handleMessage (const int message, const float value, const 
 	case CM_updateShipOnCollision:
 		{
 			MessageQueueUpdateShipOnCollision const * const msg = dynamic_cast<MessageQueueUpdateShipOnCollision const *>(data);
-			if (!msg || !ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled() || !owner->getObjVars().hasItem("atmosphericFlight.active"))
+			if (!msg ||
+				!ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled() ||
+				!owner->getObjVars().hasItem("atmosphericFlight.active") ||
+				owner->getGameObjectType() != SharedObjectTemplate::GOT_ship_fighter ||
+				owner->getPortalProperty() != 0)
 				break;
 
 			uint32 const now = Clock::timeMs();
