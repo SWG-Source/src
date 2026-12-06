@@ -541,6 +541,11 @@ void Client::addControlledObject(ServerObject &object) {
 // ----------------------------------------------------------------------
 
 void Client::clearControlledObjects() {
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-clear-controlled character=%s process=%u controlledObjects=%u primary=%s\n",
+		m_characterObjectId.getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		static_cast<unsigned int>(m_controlledObjects.size()),
+		m_primaryControlledObject.getValueString().c_str()));
     while (!m_controlledObjects.empty()) {
         removeControlledObject(**m_controlledObjects.begin());
     }
@@ -582,6 +587,16 @@ bool Client::isControlled(NetworkId const &id) const {
 //-----------------------------------------------------------------------
 
 void Client::onLoadPlayer(CreatureObject &newCharacter) {
+	ShipObject const * const pilotedShip = newCharacter.getPilotedShip();
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-load-player character=%s process=%u authoritative=%s inWorld=%s primary=%s controlledObjects=%u pilotedShip=%s skipLoadScreen=%s\n",
+		newCharacter.getNetworkId().getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		newCharacter.isAuthoritative() ? "yes" : "no",
+		newCharacter.isInWorld() ? "yes" : "no",
+		m_primaryControlledObject.getValueString().c_str(),
+		static_cast<unsigned int>(m_controlledObjects.size()),
+		pilotedShip ? pilotedShip->getNetworkId().getValueString().c_str() : "none",
+		m_isSkipLoadScreen ? "yes" : "no"));
     if (m_primaryControlledObject != NetworkId::cms_invalid) {
         DEBUG_WARNING(true, ("Already have a primary object!"));
         if (m_primaryControlledObject == newCharacter.getNetworkId()) {
@@ -1863,6 +1878,24 @@ void Client::selfDestruct(const bool immediate) {
     // @todo : this will eventually need to attach ai controllers to
     // link dead objects.
     std::vector < ServerObject * > controlledObjects = m_controlledObjects;
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-client-self-destruct character=%s process=%u immediate=%s controlledObjects=%u primary=%s\n",
+		m_characterObjectId.getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		immediate ? "yes" : "no",
+		static_cast<unsigned int>(controlledObjects.size()),
+		m_primaryControlledObject.getValueString().c_str()));
+	for (std::vector<ServerObject *>::const_iterator i = controlledObjects.begin(); i != controlledObjects.end(); ++i)
+	{
+		ServerObject const * const object = *i;
+		if (object)
+			REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-client-self-destruct-object character=%s process=%u object=%s template=%s authoritative=%s inWorld=%s\n",
+				m_characterObjectId.getValueString().c_str(),
+				GameServer::getInstance().getProcessId(),
+				object->getNetworkId().getValueString().c_str(),
+				object->getObjectTemplateName(),
+				object->isAuthoritative() ? "yes" : "no",
+				object->isInWorld() ? "yes" : "no"));
+	}
 
     // the controlled object list on the client is affected by clearClient, so work on a copy of the vector
     for (std::vector<ServerObject *>::iterator i = controlledObjects.begin(); i != controlledObjects.end(); ++i) {

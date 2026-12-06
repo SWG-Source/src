@@ -130,6 +130,13 @@ void GameConnection::onReceive(const Archive::ByteStream & message)
 			LOG(loginTrace, ("Received Control Assumed Message from game server %u for %s skipLoadScreen=%s", getGameServerId(), ca.getNetworkId().getValueString().c_str(), (ca.getSkipLoadScreen() ? "yes" : "no")));
 			
 			Client *client = ConnectionServer::getClient(ca.getNetworkId());
+			REPORT_LOG(true, ("Atmospheric handoff diag: stage=connection-control-assumed character=%s incomingGameServer=%u currentGameServer=%u clientFound=%s skipLoadScreen=%s scene=%s\n",
+				ca.getNetworkId().getValueString().c_str(),
+				getGameServerId(),
+				client && client->getGameConnection() ? client->getGameConnection()->getGameServerId() : 0,
+				client ? "yes" : "no",
+				ca.getSkipLoadScreen() ? "yes" : "no",
+				ca.getSceneName().c_str()));
 			if (!client)
 			{
 				// perhaps it's a transfer client?

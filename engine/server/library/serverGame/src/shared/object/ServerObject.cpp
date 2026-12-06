@@ -56,6 +56,7 @@
 #include "serverGame/ServerUIManager.h"
 #include "serverGame/ServerUniverse.h"
 #include "serverGame/ServerWorld.h"
+#include "serverGame/ShipObject.h"
 #include "serverGame/SpaceVisibilityManager.h"
 #include "serverGame/SceneGlobalData.h"
 #include "serverGame/TangibleObject.h"
@@ -5954,6 +5955,22 @@ void ServerObject::onRemovingFromWorld()
 
 void ServerObject::unload()
 {
+	ShipObject const * const atmosphericShip = asShipObject();
+	if (atmosphericShip && atmosphericShip->isPlayerShip() && !ServerWorld::isSpaceScene())
+	{
+		CreatureObject const * const pilot = atmosphericShip->getPilot();
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-unload-called ship=%s process=%u authoritative=%s inWorld=%s alreadyUnloading=%s client=%s pilot=%s loadWith=%s proxies=%u\n",
+			getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			isInWorld() ? "yes" : "no",
+			isUnloading() ? "yes" : "no",
+			getClient() ? "attached" : "none",
+			pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+			getLoadWith().getValueString().c_str(),
+			static_cast<unsigned int>(getExposedProxyList().size())));
+	}
+
 	scheduleForAlter();
 	addObjectToConcludeList();
 
@@ -6689,6 +6706,17 @@ void ServerObject::handleDisconnect(bool immediate)
 		PlayerObject * playerObject = nullptr;
 		if (creatureObject)
 		{
+			ShipObject const * const pilotedShip = creatureObject->getPilotedShip();
+			if (pilotedShip && !ServerWorld::isSpaceScene())
+				REPORT_LOG(true, ("Atmospheric handoff diag: stage=player-handle-disconnect character=%s ship=%s process=%u immediate=%s authoritative=%s inWorld=%s client=%s\n",
+					getNetworkId().getValueString().c_str(),
+					pilotedShip->getNetworkId().getValueString().c_str(),
+					GameServer::getInstance().getProcessId(),
+					immediate ? "yes" : "no",
+					isAuthoritative() ? "yes" : "no",
+					isInWorld() ? "yes" : "no",
+					getClient() ? "attached" : "none"));
+
 			playerObject = PlayerCreatureController::getPlayerObject(creatureObject);
 			if (playerObject && (playerObject->getSessionStartPlayTime() != 0))
 			{

@@ -582,6 +582,18 @@ void ShipObject::onAddedToWorld()
 
 void ShipObject::onRemovingFromWorld()
 {
+	if (isPlayerShip() && !ServerWorld::isSpaceScene())
+	{
+		CreatureObject const * const pilot = getPilot();
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-removing-from-world ship=%s process=%u authoritative=%s unloading=%s client=%s pilot=%s loadWith=%s\n",
+			getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			isUnloading() ? "yes" : "no",
+			getClient() ? "attached" : "none",
+			pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+			getLoadWith().getValueString().c_str()));
+	}
 	logAtmosphericFlightLifecycle("removing-from-world");
 	TangibleObject::onRemovingFromWorld();
 }
@@ -689,6 +701,16 @@ void ShipObject::onContainerChildGainItem(ServerObject &item, ServerObject *sour
 
 void ShipObject::onContainerLostItem(ServerObject *destination, ServerObject &item, ServerObject *transferer)
 {
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && item.isPlayerControlled())
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-container-lost-player ship=%s player=%s process=%u authoritative=%s destination=%s transferer=%s unloading=%s\n",
+			getNetworkId().getValueString().c_str(),
+			item.getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			destination ? destination->getNetworkId().getValueString().c_str() : "world",
+			transferer ? transferer->getNetworkId().getValueString().c_str() : "none",
+			isUnloading() ? "yes" : "no"));
+
 	// notify of gunner remove if needed
 	if (item.isPlayerControlled())
 		handleGunnerChange(item);
@@ -700,6 +722,17 @@ void ShipObject::onContainerLostItem(ServerObject *destination, ServerObject &it
 
 void ShipObject::onContainerChildLostItem(ServerObject *destination, ServerObject &item, ServerObject *source, ServerObject *transferer)
 {
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && item.isPlayerControlled())
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-child-container-lost-player ship=%s player=%s process=%u authoritative=%s source=%s destination=%s transferer=%s unloading=%s\n",
+			getNetworkId().getValueString().c_str(),
+			item.getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			source ? source->getNetworkId().getValueString().c_str() : "none",
+			destination ? destination->getNetworkId().getValueString().c_str() : "world",
+			transferer ? transferer->getNetworkId().getValueString().c_str() : "none",
+			isUnloading() ? "yes" : "no"));
+
 	// notify of gunner remove if needed
 	if (item.isPlayerControlled())
 		handleGunnerChange(item);
