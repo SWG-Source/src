@@ -458,6 +458,7 @@ protected:
 	virtual void calcPvpableState();
 	virtual void endBaselines();
 	virtual void virtualOnSetAuthority();
+	virtual void virtualOnReleaseAuthority();
 	virtual void handleGunnerChange(ServerObject const &player);
 
 private:

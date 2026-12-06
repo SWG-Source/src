@@ -372,14 +372,16 @@ bool isRelevantToTriggerVolumes(Object const &object)
 		return true;
 
 	// Player ships normally use SpaceVisibilityManager, but atmospheric flight
-	// controls a player ship in a ground scene.  Let that controlled ship enter
-	// the normal ground network trigger volumes so observation follows the ship
-	// instead of expiring after the contained pilot leaves those volumes.
+	// controls a player ship in a ground scene.  Let both authoritative and proxy
+	// copies enter the normal ground network trigger volumes so observation
+	// follows the ship across an intra-planet authority transfer.  A proxy loses
+	// its local Client during transfer but must keep its trigger memberships
+	// current just as a player CreatureObject does.
 	if (!ServerWorld::isSpaceScene())
 	{
 		ServerObject const * const serverObject = object.asServerObject();
 		ShipObject const * const shipObject = serverObject ? serverObject->asShipObject() : 0;
-		return shipObject && shipObject->isPlayerShip() && serverObject->getClient();
+		return shipObject && shipObject->isPlayerShip();
 	}
 
 	return false;

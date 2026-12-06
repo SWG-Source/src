@@ -525,6 +525,39 @@ void ShipObject::virtualOnSetAuthority()
 	if (isPlayerShip())
 		m_guildId = GuildInterface::getGuildId(getOwnerId());
 	TangibleObject::virtualOnSetAuthority();
+
+	if (isPlayerShip() && isInWorld() && !ServerWorld::isSpaceScene())
+	{
+		Vector const & position = getPosition_w();
+		LOG("atmospheric_flight", ("Authority acquired: ship=%s process=%u position=(%.2f,%.2f,%.2f) client=%s triggerVolumes=%u",
+			getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			position.x,
+			position.y,
+			position.z,
+			getClient() ? "attached" : "none",
+			static_cast<unsigned int>(m_triggerVolumeEntered.size())));
+	}
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::virtualOnReleaseAuthority()
+{
+	if (isPlayerShip() && isInWorld() && !ServerWorld::isSpaceScene())
+	{
+		Vector const & position = getPosition_w();
+		LOG("atmospheric_flight", ("Authority released: ship=%s process=%u position=(%.2f,%.2f,%.2f) client=%s triggerVolumes=%u",
+			getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			position.x,
+			position.y,
+			position.z,
+			getClient() ? "attached" : "none",
+			static_cast<unsigned int>(m_triggerVolumeEntered.size())));
+	}
+
+	TangibleObject::virtualOnReleaseAuthority();
 }
 
 // ----------------------------------------------------------------------
