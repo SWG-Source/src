@@ -487,6 +487,21 @@ void Client::addControlledObject(ServerObject &object) {
     // observation set until it expires.  A later position update will continue
     // through the same ServerWorld movement path normally.
     ShipObject const * const controlledShip = object.asShipObject();
+    if (!ServerWorld::isSpaceScene() && controlledShip && controlledShip->isPlayerShip()) {
+        CreatureObject const * const pilot = controlledShip->getPilot();
+        Vector const &position = object.getPosition_w();
+        LOG("atmospheric_flight", ("Client control attached: ship=%s character=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) pilot=%s controlledObjects=%u",
+            object.getNetworkId().getValueString().c_str(),
+            getCharacterObjectId().getValueString().c_str(),
+            GameServer::getInstance().getProcessId(),
+            object.isAuthoritative() ? "yes" : "no",
+            object.isInWorld() ? "yes" : "no",
+            position.x,
+            position.y,
+            position.z,
+            pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+            static_cast<unsigned int>(m_controlledObjects.size())));
+    }
     if (!ServerWorld::isSpaceScene() && object.isInWorld() && controlledShip && controlledShip->isPlayerShip()) {
         Vector const position = object.getPosition_w();
         ServerWorld::moveObject(object, position, position);

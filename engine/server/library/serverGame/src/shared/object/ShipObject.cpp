@@ -526,36 +526,14 @@ void ShipObject::virtualOnSetAuthority()
 		m_guildId = GuildInterface::getGuildId(getOwnerId());
 	TangibleObject::virtualOnSetAuthority();
 
-	if (isPlayerShip() && isInWorld() && !ServerWorld::isSpaceScene())
-	{
-		Vector const & position = getPosition_w();
-		LOG("atmospheric_flight", ("Authority acquired: ship=%s process=%u position=(%.2f,%.2f,%.2f) client=%s triggerVolumes=%u",
-			getNetworkId().getValueString().c_str(),
-			GameServer::getInstance().getProcessId(),
-			position.x,
-			position.y,
-			position.z,
-			getClient() ? "attached" : "none",
-			static_cast<unsigned int>(m_triggerVolumeEntered.size())));
-	}
+	logAtmosphericFlightLifecycle("authority-acquired");
 }
 
 // ----------------------------------------------------------------------
 
 void ShipObject::virtualOnReleaseAuthority()
 {
-	if (isPlayerShip() && isInWorld() && !ServerWorld::isSpaceScene())
-	{
-		Vector const & position = getPosition_w();
-		LOG("atmospheric_flight", ("Authority released: ship=%s process=%u position=(%.2f,%.2f,%.2f) client=%s triggerVolumes=%u",
-			getNetworkId().getValueString().c_str(),
-			GameServer::getInstance().getProcessId(),
-			position.x,
-			position.y,
-			position.z,
-			getClient() ? "attached" : "none",
-			static_cast<unsigned int>(m_triggerVolumeEntered.size())));
-	}
+	logAtmosphericFlightLifecycle("authority-released");
 
 	TangibleObject::virtualOnReleaseAuthority();
 }
@@ -583,6 +561,42 @@ void ShipObject::onAddedToWorld()
 
 	NON_NULL(safe_cast<ShipController *>(getController()))->onAddedToWorld();
 	TangibleObject::onAddedToWorld();
+	logAtmosphericFlightLifecycle("added-to-world");
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onRemovingFromWorld()
+{
+	logAtmosphericFlightLifecycle("removing-from-world");
+	TangibleObject::onRemovingFromWorld();
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::logAtmosphericFlightLifecycle(char const * const event) const
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene())
+		return;
+
+	CreatureObject const * const pilot = getPilot();
+	if (!isInWorld() && !getClient() && !pilot)
+		return;
+
+	Vector const & position = getPosition_w();
+	LOG("atmospheric_flight", ("Ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u",
+		event,
+		getNetworkId().getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		isAuthoritative() ? "yes" : "no",
+		isInWorld() ? "yes" : "no",
+		position.x,
+		position.y,
+		position.z,
+		getClient() ? "attached" : "none",
+		pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+		pilot && pilot->getClient() ? "attached" : "none",
+		static_cast<unsigned int>(m_triggerVolumeEntered.size())));
 }
 
 // ----------------------------------------------------------------------

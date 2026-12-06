@@ -80,6 +80,7 @@ public:
 
 	virtual Controller *createDefaultController();
 	virtual void onAddedToWorld();
+	virtual void onRemovingFromWorld();
 	virtual void onContainerGainItem(ServerObject &item, ServerObject *source, ServerObject *transferer);
 	virtual void onContainerChildGainItem(ServerObject &item, ServerObject *source, ServerObject *transferer);
 	virtual void onContainerLostItem(ServerObject *destination, ServerObject &item, ServerObject *transferer);
@@ -467,6 +468,7 @@ private:
 	ShipObject &operator=(ShipObject const &);
 
 	void constructFromTemplate();
+	void logAtmosphericFlightLifecycle(char const *event) const;
 
 	//-- Implementation of this function is located in generated/Packager.cpp
 	void addMembersToPackages();
