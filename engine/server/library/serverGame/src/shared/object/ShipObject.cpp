@@ -598,7 +598,7 @@ void ShipObject::logAtmosphericFlightLifecycle(char const * const event) const
 		return;
 
 	Vector const & position = getPosition_w();
-	DEBUG_REPORT_LOG(true, ("Atmospheric ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u\n",
+	REPORT_LOG(true, ("Atmospheric ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u\n",
 		event,
 		getNetworkId().getValueString().c_str(),
 		GameServer::getInstance().getProcessId(),
@@ -644,7 +644,7 @@ bool ShipObject::restoreAtmosphericClientControl()
 	if (restored)
 	{
 		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
-		DEBUG_REPORT_LOG(true, ("Atmospheric control restored: ship=%s pilot=%s process=%u position=(%.2f,%.2f,%.2f)\n",
+		REPORT_LOG(true, ("Atmospheric control restored: ship=%s pilot=%s process=%u position=(%.2f,%.2f,%.2f)\n",
 			getNetworkId().getValueString().c_str(),
 			pilot->getNetworkId().getValueString().c_str(),
 			GameServer::getInstance().getProcessId(),
@@ -892,7 +892,7 @@ float ShipObject::alter(float const elapsedTime)
 			{
 				m_atmosphericControlRestoreSecondsRemaining = 0.0f;
 				CreatureObject const * const pilot = getPilot();
-				DEBUG_REPORT_LOG(true, ("Atmospheric control restore timed out: ship=%s pilot=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f)\n",
+				REPORT_LOG(true, ("Atmospheric control restore timed out: ship=%s pilot=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f)\n",
 					getNetworkId().getValueString().c_str(),
 					pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
 					GameServer::getInstance().getProcessId(),
