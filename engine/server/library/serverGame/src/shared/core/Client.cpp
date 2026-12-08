@@ -503,6 +503,23 @@ void Client::addControlledObject(ServerObject &object) {
             static_cast<unsigned int>(m_controlledObjects.size())));
     }
     if (!ServerWorld::isSpaceScene() && object.isInWorld() && controlledShip && controlledShip->isPlayerShip()) {
+        // Packed ships do not need a far-update volume and can retain a client
+        // cache version while they are in their control device.  Once a player
+        // controls one in a ground scene it is a dynamic world object: nearby
+        // ground clients must receive it just as the pilot receives nearby
+        // ground objects.  Normal space uses SpaceVisibilityManager instead.
+        if (object.getCacheVersion() != 0)
+            object.setCacheVersion(0);
+        if (!object.getNetworkTriggerVolume())
+            object.createFarNetworkUpdateVolume();
+
+        REPORT_LOG(true, ("Atmospheric ground visibility seeded: ship=%s process=%u cacheVersion=%d networkVolume=%s radius=%.2f\n",
+            object.getNetworkId().getValueString().c_str(),
+            GameServer::getInstance().getProcessId(),
+            object.getCacheVersion(),
+            object.getNetworkTriggerVolume() ? "yes" : "no",
+            object.getFarNetworkUpdateRadius()));
+
         Vector const position = object.getPosition_w();
         ServerWorld::moveObject(object, position, position);
     }

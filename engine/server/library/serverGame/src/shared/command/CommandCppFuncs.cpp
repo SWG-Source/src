@@ -8016,7 +8016,9 @@ static void commandFuncLaunchIntoSpace(Command const &, NetworkId const & actor,
 		return;
 	}
 
-	//target must be a space terminal
+	// Normal launches target a space terminal.  Atmospheric POB launches reuse
+	// the stock group-launch UI and command payload, but target the owner's ship
+	// control device in the datapad instead.
 	Object const * const o = NetworkIdManager::getObjectById(target);
 	ServerObject const * const so = o ? o->asServerObject() : nullptr;
 	if (!so)
@@ -8025,7 +8027,8 @@ static void commandFuncLaunchIntoSpace(Command const &, NetworkId const & actor,
 		Chat::sendSystemMessage(*actorCreature, invalidTargetId, Unicode::emptyString);
 		return;
 	}
-	if (so->getGameObjectType() != SharedObjectTemplate::GOT_terminal_space)
+	bool const atmosphericLaunch = so->getGameObjectType() == SharedObjectTemplate::GOT_data_ship_control_device;
+	if (so->getGameObjectType() != SharedObjectTemplate::GOT_terminal_space && !atmosphericLaunch)
 	{
 		ProsePackage p;
 		p.stringId = StringId("player_utility", "not_space_terminal");
@@ -8049,6 +8052,11 @@ static void commandFuncLaunchIntoSpace(Command const &, NetworkId const & actor,
 	if (!shipPCDId.isValid())
 	{
 		Chat::sendSystemMessage(*actorCreature, Unicode::narrowToWide("(unlocalized) Invalid ship."), Unicode::emptyString);
+		return;
+	}
+	if (atmosphericLaunch && shipPCDId != target)
+	{
+		Chat::sendSystemMessage(*actorCreature, Unicode::narrowToWide("(unlocalized) Invalid atmospheric ship control device."), Unicode::emptyString);
 		return;
 	}
 	Object * const terminalO = NetworkIdManager::getObjectById(target);
