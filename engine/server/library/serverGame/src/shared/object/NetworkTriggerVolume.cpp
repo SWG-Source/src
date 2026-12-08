@@ -41,10 +41,10 @@ void NetworkTriggerVolume::virtualOnEnter(ServerObject& object)
 	Client *client = object.getClient();
 	if (client)
 	{
-		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && object.asShipObject(),
-			("atmospheric ground observation enter: ship=%s object=%s radius=%g\n",
-			object.getNetworkId().getValueString().c_str(),
+		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && getOwner().asShipObject(),
+			("atmospheric ground observation enter: ship=%s clientObject=%s radius=%g\n",
 			getOwner().getNetworkId().getValueString().c_str(),
+			object.getNetworkId().getValueString().c_str(),
 			getRadius()));
 		ObserveTracker::onClientEnteredNetworkTriggerVolume(*client, *this);
 	}
@@ -57,10 +57,10 @@ void NetworkTriggerVolume::virtualOnExit(ServerObject& object)
 	Client *client = object.getClient();
 	if (client)
 	{
-		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && object.asShipObject(),
-			("atmospheric ground observation exit: ship=%s object=%s radius=%g\n",
-			object.getNetworkId().getValueString().c_str(),
+		DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers() && getOwner().asShipObject(),
+			("atmospheric ground observation exit: ship=%s clientObject=%s radius=%g\n",
 			getOwner().getNetworkId().getValueString().c_str(),
+			object.getNetworkId().getValueString().c_str(),
 			getRadius()));
 		ObserveTracker::onClientExitedNetworkTriggerVolume(*client, *this);
 	}

@@ -747,8 +747,13 @@ bool ShipObject::isVisibleOnClient(Client const &client) const
 	if (!TangibleObject::isVisibleOnClient(client))
 		return false;
 
-	// In ground scenes, ships in the world are only visible to clients they contain, and gods
+	// In ground scenes, ordinary ships in the world are only visible to clients
+	// they contain, and gods.  An active atmospheric ship is a moving world
+	// object and uses its network trigger volume to determine which nearby
+	// clients should observe it.
 	if (client.isGod() || !isInWorld() || ServerWorld::isSpaceScene())
+		return true;
+	if (isPlayerShip() && getObjVars().hasItem("atmosphericFlight.active"))
 		return true;
 
 	for (ServerObject const *o = client.getCharacterObject(); o; o = safe_cast<ServerObject const *>(ContainerInterface::getContainedByObject(*o)))
