@@ -36,6 +36,7 @@
 #include "sharedObject/Appearance.h"
 #include "sharedObject/AppearanceTemplate.h"
 #include "sharedObject/CellProperty.h"
+#include "sharedObject/NetworkIdManager.h"
 
 // ======================================================================
 
@@ -334,7 +335,7 @@ namespace ProjectileManagerNamespace
 			int const weaponDamage = std::max(1, static_cast<int>((minimumDamage + maximumDamage) * 0.5f));
 			int const nonlethalDamage = std::min(weaponDamage, currentHealth - 1);
 
-			IGNORE_RETURN(targetCreature->alterAttribute(Attributes::Health, -nonlethalDamage, false, NetworkId::cms_invalid));
+			targetCreature->setAttribute(Attributes::Health, currentHealth - nonlethalDamage);
 		}
 
 		// ----------------------------------------------------------------------
