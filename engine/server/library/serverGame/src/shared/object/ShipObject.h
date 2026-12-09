@@ -470,6 +470,7 @@ private:
 	void constructFromTemplate();
 	void logAtmosphericFlightLifecycle(char const *event) const;
 	bool restoreAtmosphericClientControl();
+	void refreshAtmosphericPassengerObservations();
 
 	//-- Implementation of this function is located in generated/Packager.cpp
 	void addMembersToPackages();

@@ -655,6 +655,7 @@ bool ShipObject::restoreAtmosphericClientControl()
 	bool const restored = pilot->getClient() == client && getClient() == client && client->isControlled(getNetworkId());
 	if (restored)
 	{
+		refreshAtmosphericPassengerObservations();
 		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
 		REPORT_LOG(true, ("Atmospheric control restored: ship=%s pilot=%s process=%u position=(%.2f,%.2f,%.2f)\n",
 			getNetworkId().getValueString().c_str(),
@@ -670,6 +671,43 @@ bool ShipObject::restoreAtmosphericClientControl()
 
 // ----------------------------------------------------------------------
 
+void ShipObject::refreshAtmosphericPassengerObservations()
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene() || !isInWorld() || !getObjVars().hasItem("atmosphericFlight.active"))
+		return;
+
+	std::set<Client *> passengerClients;
+	std::vector<CreatureObject *> passengers;
+	findAllPassengers(passengers, true);
+	for (std::vector<CreatureObject *>::const_iterator i = passengers.begin(); i != passengers.end(); ++i)
+	{
+		Client * const client = (*i)->getClient();
+		if (client)
+			passengerClients.insert(client);
+	}
+
+	if (passengerClients.empty())
+		return;
+
+	for (std::set<TriggerVolume *>::const_iterator i = m_triggerVolumeEntered.begin(); i != m_triggerVolumeEntered.end(); ++i)
+	{
+		TriggerVolume * const triggerVolume = *i;
+		if (!triggerVolume || !triggerVolume->isNetworkTriggerVolume())
+			continue;
+
+		for (std::set<Client *>::const_iterator j = passengerClients.begin(); j != passengerClients.end(); ++j)
+			ObserveTracker::onClientEnteredNetworkTriggerVolume(**j, *triggerVolume);
+	}
+
+	DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers(),
+		("atmospheric passenger observations refreshed: ship=%s clients=%u triggerVolumes=%u\n",
+		getNetworkId().getValueString().c_str(),
+		static_cast<unsigned int>(passengerClients.size()),
+		static_cast<unsigned int>(m_triggerVolumeEntered.size())));
+}
+
+// ----------------------------------------------------------------------
+
 void ShipObject::onContainerGainItem(ServerObject &item, ServerObject *source, ServerObject *transferer)
 {
 	// notify of gunner add if needed
@@ -677,6 +715,9 @@ void ShipObject::onContainerGainItem(ServerObject &item, ServerObject *source, S
 		handleGunnerChange(item);
 
 	TangibleObject::onContainerGainItem(item, source, transferer);
+
+	if (item.isPlayerControlled())
+		refreshAtmosphericPassengerObservations();
 }
 
 // ----------------------------------------------------------------------
@@ -695,6 +736,9 @@ void ShipObject::onContainerChildGainItem(ServerObject &item, ServerObject *sour
 
 	// chain to base class
 	TangibleObject::onContainerChildGainItem(item, source, transferer);
+
+	if (item.isPlayerControlled())
+		refreshAtmosphericPassengerObservations();
 }
 
 // ----------------------------------------------------------------------
