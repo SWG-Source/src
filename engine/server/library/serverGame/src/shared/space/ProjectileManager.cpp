@@ -10,7 +10,13 @@
 #include "serverGame/ProjectileManager.h"
 
 #include "serverGame/ConnectionServerConnection.h"
+#include "serverGame/Client.h"
+#include "serverGame/ConfigServerGame.h"
+#include "serverGame/CreatureObject.h"
 #include "serverGame/PlayerShipController.h"
+#include "serverGame/PvpInternal.h"
+#include "serverGame/PvpRuleSetBase.h"
+#include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverNetworkMessages/GameConnectionServerMessages.h"
 #include "serverScript/GameScriptObject.h"
@@ -22,6 +28,8 @@
 #include "sharedCollision/SpatialDatabase.h"
 #include "sharedGame/GameObjectTypes.h"
 #include "sharedGame/SharedObjectTemplate.h"
+#include "sharedGame/ShipChassisSlotType.h"
+#include "swgSharedUtility/Attributes.h"
 #include "sharedMath/MultiShape.h"
 #include "sharedMathArchive/TransformArchive.h"
 #include "sharedNetworkMessages/CreateProjectileMessage.h"
@@ -42,8 +50,9 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam) :
+		Projectile(ShipObject &owner, NetworkId const &gunnerId, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam) :
 			m_owner(&owner),
+			m_gunnerId(gunnerId),
 			m_weaponIndex(weaponIndex),
 			m_projectileIndex(projectileIndex),
 			m_targetedComponent(targetedComponent),
@@ -69,6 +78,7 @@ namespace ProjectileManagerNamespace
 
 		Projectile(Projectile const &rhs) :
 			m_owner(rhs.m_owner),
+			m_gunnerId(rhs.m_gunnerId),
 			m_weaponIndex(rhs.m_weaponIndex),
 			m_projectileIndex(rhs.m_projectileIndex),
 			m_targetedComponent(rhs.m_targetedComponent),
@@ -86,6 +96,7 @@ namespace ProjectileManagerNamespace
 
 		Projectile() :
 			m_owner(nullptr),
+			m_gunnerId(NetworkId::cms_invalid),
 			m_weaponIndex(0),
 			m_projectileIndex(0),
 			m_targetedComponent(0),
@@ -279,7 +290,51 @@ namespace ProjectileManagerNamespace
 					params.addParam(actualComponentHit);
 					IGNORE_RETURN(actorShip->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HITTING, params));
 				}
+
+				applyDebugNpcDamage(target);
 			}
+		}
+
+		// ----------------------------------------------------------------------
+
+		void applyDebugNpcDamage(ServerObject &target) const
+		{
+			if (!ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled() || ServerWorld::isSpaceScene() || m_fromAutoTurret)
+				return;
+
+			ShipObject * const actorShip = m_owner.getPointer();
+			if (!actorShip || !actorShip->getObjVars().hasItem("atmosphericFlight.active"))
+				return;
+
+			Object * const gunnerNetworkObject = NetworkIdManager::getObjectById(m_gunnerId);
+			ServerObject * const gunnerObject = gunnerNetworkObject ? gunnerNetworkObject->asServerObject() : nullptr;
+			CreatureObject * const gunner = gunnerObject ? gunnerObject->asCreatureObject() : nullptr;
+			CreatureObject * const targetCreature = target.asCreatureObject();
+			if (!gunner || !gunner->getClient() || !gunner->getClient()->isGod() || !targetCreature)
+				return;
+
+			if (targetCreature->isPlayerControlled() || targetCreature->isDead() || targetCreature->isIncapacitated() ||
+				targetCreature->isInvulnerable() || targetCreature->isNonPvpObject() || targetCreature->isMountable() ||
+				targetCreature->getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(*targetCreature))
+				return;
+
+			if (!PvpInternal::getRuleSet(*gunner, *targetCreature).canAttack(*gunner, *targetCreature))
+				return;
+
+			if (actorShip->findPosition_w().magnitudeBetween(targetCreature->findPosition_w()) > 500.0f)
+				return;
+
+			int const currentHealth = targetCreature->getAttribute(Attributes::Health);
+			if (currentHealth <= 1)
+				return;
+
+			int const weaponSlot = static_cast<int>(ShipChassisSlotType::SCST_weapon_0) + m_weaponIndex;
+			float const minimumDamage = actorShip->getWeaponDamageMinimum(weaponSlot);
+			float const maximumDamage = actorShip->getWeaponDamageMaximum(weaponSlot);
+			int const weaponDamage = std::max(1, static_cast<int>((minimumDamage + maximumDamage) * 0.5f));
+			int const nonlethalDamage = std::min(weaponDamage, currentHealth - 1);
+
+			IGNORE_RETURN(targetCreature->alterAttribute(Attributes::Health, -nonlethalDamage, false, NetworkId::cms_invalid));
 		}
 
 		// ----------------------------------------------------------------------
@@ -292,6 +347,7 @@ namespace ProjectileManagerNamespace
 	private:
 
 		Watcher<ShipObject> m_owner;
+		NetworkId m_gunnerId;
 		int m_weaponIndex;
 		int m_projectileIndex;
 		int m_targetedComponent;
@@ -323,10 +379,11 @@ using namespace ProjectileManagerNamespace;
 
 void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret)
 {
-	UNREF(gunnerClient);
 	bool const isBeam = owner.isBeamWeapon(weaponIndex);
+	ServerObject const * const gunnerObject = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
+	NetworkId const gunnerId = gunnerObject ? gunnerObject->getNetworkId() : NetworkId::cms_invalid;
 
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam);
+	Projectile const projectile(owner, gunnerId, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam);
 
 	if (isBeam)
 	{
