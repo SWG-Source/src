@@ -198,6 +198,37 @@ namespace ProjectileManagerNamespace
 				}
 			}
 
+			// Debug ground gunnery deliberately remains a selected-target assist, not a lock-on.
+			// Preserve the first exact physical collision so terrain and structures still block it.
+			CreatureObject * const assistedTarget = getSelectedDebugNpcTarget();
+			if (assistedTarget)
+			{
+				Vector targetCenter_w = assistedTarget->findPosition_w();
+				float targetRadius = 0.5f;
+				Appearance const * const targetAppearance = assistedTarget->getAppearance();
+				if (targetAppearance)
+				{
+					Sphere const & targetSphere_o = targetAppearance->getSphere();
+					targetCenter_w = assistedTarget->rotateTranslate_o2w(targetSphere_o.getCenter());
+					targetRadius = std::max(targetRadius, targetSphere_o.getRadius());
+				}
+
+				Vector const projectileEnd_w = projectilePosition_w + projectilePath;
+				Vector const closestPoint_w = targetCenter_w.findClosestPointOnLineSegment(projectilePosition_w, projectileEnd_w);
+				float const assistedRadius = targetRadius + 3.0f;
+				if ((closestPoint_w - targetCenter_w).magnitudeSquared() <= assistedRadius * assistedRadius)
+				{
+					float const pathMagnitudeSquared = projectilePath.magnitudeSquared();
+					float const assistedTime = pathMagnitudeSquared > 0.0f ? clamp(0.0f, (closestPoint_w - projectilePosition_w).dot(projectilePath) / pathMagnitudeSquared, 1.0f) : 0.0f;
+					if (!closestObject || assistedTime < smallestTime)
+					{
+						closestObject = assistedTarget;
+						smallestTime = assistedTime;
+						collisionPosition_o = assistedTarget->rotateTranslate_w2o(closestPoint_w);
+					}
+				}
+			}
+
 			if (closestObject)
 			{
 				ServerObject * const so = closestObject->asServerObject();
@@ -300,30 +331,10 @@ namespace ProjectileManagerNamespace
 
 		void applyDebugNpcDamage(ServerObject &target) const
 		{
-			if (!ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled() || ServerWorld::isSpaceScene() || m_fromAutoTurret)
-				return;
-
 			ShipObject * const actorShip = m_owner.getPointer();
-			if (!actorShip || !actorShip->getObjVars().hasItem("atmosphericFlight.active"))
-				return;
-
-			Object * const gunnerNetworkObject = NetworkIdManager::getObjectById(m_gunnerId);
-			ServerObject * const gunnerObject = gunnerNetworkObject ? gunnerNetworkObject->asServerObject() : nullptr;
-			CreatureObject * const gunner = gunnerObject ? gunnerObject->asCreatureObject() : nullptr;
+			CreatureObject * const gunner = getDebugNpcGunner();
 			CreatureObject * const targetCreature = target.asCreatureObject();
-			if (!gunner || !gunner->getClient() || !targetCreature)
-				return;
-
-			if (targetCreature->isPlayerControlled() || targetCreature->isDead() || targetCreature->isIncapacitated() ||
-				targetCreature->isMountable() ||
-				targetCreature->getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(*targetCreature))
-				return;
-
-			SharedTangibleObjectTemplate const * const targetTemplate = dynamic_cast<SharedTangibleObjectTemplate const *>(targetCreature->getSharedTemplate());
-			if (!targetTemplate || !targetTemplate->getTargetable())
-				return;
-
-			if (actorShip->findPosition_w().magnitudeBetween(targetCreature->findPosition_w()) > 500.0f)
+			if (!actorShip || !gunner || !targetCreature || !isEligibleDebugNpcTarget(*targetCreature))
 				return;
 
 			int const currentHealth = targetCreature->getAttribute(Attributes::Health);
@@ -337,6 +348,54 @@ namespace ProjectileManagerNamespace
 			int const damage = std::min(weaponDamage, currentHealth);
 
 			targetCreature->applyAtmosphericFlightDebugDamage(damage, gunner->getNetworkId(), actorShip->getNetworkId());
+		}
+
+		// ----------------------------------------------------------------------
+
+		CreatureObject * getDebugNpcGunner() const
+		{
+			if (!ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled() || ServerWorld::isSpaceScene() || m_fromAutoTurret)
+				return nullptr;
+
+			ShipObject * const actorShip = m_owner.getPointer();
+			if (!actorShip || !actorShip->getObjVars().hasItem("atmosphericFlight.active"))
+				return nullptr;
+
+			Object * const gunnerNetworkObject = NetworkIdManager::getObjectById(m_gunnerId);
+			ServerObject * const gunnerObject = gunnerNetworkObject ? gunnerNetworkObject->asServerObject() : nullptr;
+			CreatureObject * const gunner = gunnerObject ? gunnerObject->asCreatureObject() : nullptr;
+			return gunner && gunner->getClient() ? gunner : nullptr;
+		}
+
+		// ----------------------------------------------------------------------
+
+		bool isEligibleDebugNpcTarget(CreatureObject const & targetCreature) const
+		{
+			// This rejection is intentionally unconditional: debug gunnery never bypasses player PvP rules.
+			if (targetCreature.isPlayerControlled())
+				return false;
+
+			if (targetCreature.isDead() || targetCreature.isIncapacitated() || targetCreature.isMountable() ||
+				targetCreature.getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(targetCreature))
+				return false;
+
+			SharedTangibleObjectTemplate const * const targetTemplate = dynamic_cast<SharedTangibleObjectTemplate const *>(targetCreature.getSharedTemplate());
+			ShipObject const * const actorShip = m_owner.getPointer();
+			return targetTemplate && targetTemplate->getTargetable() && actorShip && actorShip->findPosition_w().magnitudeBetween(targetCreature.findPosition_w()) <= 500.0f;
+		}
+
+		// ----------------------------------------------------------------------
+
+		CreatureObject * getSelectedDebugNpcTarget() const
+		{
+			CreatureObject * const gunner = getDebugNpcGunner();
+			if (!gunner)
+				return nullptr;
+
+			Object * const targetNetworkObject = NetworkIdManager::getObjectById(gunner->getLookAtTarget());
+			ServerObject * const targetObject = targetNetworkObject ? targetNetworkObject->asServerObject() : nullptr;
+			CreatureObject * const targetCreature = targetObject ? targetObject->asCreatureObject() : nullptr;
+			return targetCreature && isEligibleDebugNpcTarget(*targetCreature) ? targetCreature : nullptr;
 		}
 
 		// ----------------------------------------------------------------------
