@@ -310,7 +310,7 @@ namespace ProjectileManagerNamespace
 			ServerObject * const gunnerObject = gunnerNetworkObject ? gunnerNetworkObject->asServerObject() : nullptr;
 			CreatureObject * const gunner = gunnerObject ? gunnerObject->asCreatureObject() : nullptr;
 			CreatureObject * const targetCreature = target.asCreatureObject();
-			if (!gunner || !gunner->getClient() || !gunner->getClient()->isGod() || !targetCreature)
+			if (!gunner || !gunner->getClient() || !targetCreature)
 				return;
 
 			if (targetCreature->isPlayerControlled() || targetCreature->isDead() || targetCreature->isIncapacitated() ||
