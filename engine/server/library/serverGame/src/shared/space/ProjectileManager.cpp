@@ -15,7 +15,6 @@
 #include "serverGame/CreatureObject.h"
 #include "serverGame/PlayerShipController.h"
 #include "serverGame/PvpInternal.h"
-#include "serverGame/PvpRuleSetBase.h"
 #include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverNetworkMessages/GameConnectionServerMessages.h"
@@ -315,11 +314,8 @@ namespace ProjectileManagerNamespace
 				return;
 
 			if (targetCreature->isPlayerControlled() || targetCreature->isDead() || targetCreature->isIncapacitated() ||
-				targetCreature->isInvulnerable() || targetCreature->isNonPvpObject() || targetCreature->isMountable() ||
+				targetCreature->isMountable() ||
 				targetCreature->getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(*targetCreature))
-				return;
-
-			if (!PvpInternal::getRuleSet(*gunner, *targetCreature).canAttack(*gunner, *targetCreature))
 				return;
 
 			if (actorShip->findPosition_w().magnitudeBetween(targetCreature->findPosition_w()) > 500.0f)
