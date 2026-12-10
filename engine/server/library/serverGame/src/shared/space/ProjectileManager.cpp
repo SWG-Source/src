@@ -27,6 +27,7 @@
 #include "sharedCollision/SpatialDatabase.h"
 #include "sharedGame/GameObjectTypes.h"
 #include "sharedGame/SharedObjectTemplate.h"
+#include "sharedGame/SharedTangibleObjectTemplate.h"
 #include "sharedGame/ShipChassisSlotType.h"
 #include "swgSharedUtility/Attributes.h"
 #include "sharedMath/MultiShape.h"
@@ -318,20 +319,24 @@ namespace ProjectileManagerNamespace
 				targetCreature->getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(*targetCreature))
 				return;
 
+			SharedTangibleObjectTemplate const * const targetTemplate = dynamic_cast<SharedTangibleObjectTemplate const *>(targetCreature->getSharedTemplate());
+			if (!targetTemplate || !targetTemplate->getTargetable())
+				return;
+
 			if (actorShip->findPosition_w().magnitudeBetween(targetCreature->findPosition_w()) > 500.0f)
 				return;
 
 			int const currentHealth = targetCreature->getAttribute(Attributes::Health);
-			if (currentHealth <= 1)
+			if (currentHealth <= 0)
 				return;
 
 			int const weaponSlot = static_cast<int>(ShipChassisSlotType::SCST_weapon_0) + m_weaponIndex;
 			float const minimumDamage = actorShip->getWeaponDamageMinimum(weaponSlot);
 			float const maximumDamage = actorShip->getWeaponDamageMaximum(weaponSlot);
 			int const weaponDamage = std::max(1, static_cast<int>((minimumDamage + maximumDamage) * 0.5f));
-			int const nonlethalDamage = std::min(weaponDamage, currentHealth - 1);
+			int const damage = std::min(weaponDamage, currentHealth);
 
-			targetCreature->setAttribute(Attributes::Health, currentHealth - nonlethalDamage);
+			targetCreature->alterAttribute(Attributes::Health, -damage, true, gunner->getNetworkId(), true);
 		}
 
 		// ----------------------------------------------------------------------
