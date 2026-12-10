@@ -229,6 +229,7 @@ public:
 	int                 getShockWounds           () const;
 	void                setShockWounds           (int wound);
 	void                setAttribute             (Attributes::Enumerator attribute, Attributes::Value value);
+	void                applyAtmosphericFlightDebugDamage(int damage, NetworkId const & attackerId, NetworkId const & weaponId);
 	virtual void        getAttributes            (std::vector<std::pair<std::string, Unicode::String> > &data) const;
 	void                sendTimedModData         (uint32 id, float time, bool updateCache = true);
 	void                sendCancelTimedMod       (uint32 id);

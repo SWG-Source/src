@@ -336,7 +336,7 @@ namespace ProjectileManagerNamespace
 			int const weaponDamage = std::max(1, static_cast<int>((minimumDamage + maximumDamage) * 0.5f));
 			int const damage = std::min(weaponDamage, currentHealth);
 
-			targetCreature->alterAttribute(Attributes::Health, -damage, true, gunner->getNetworkId(), true);
+			targetCreature->applyAtmosphericFlightDebugDamage(damage, gunner->getNetworkId(), actorShip->getNetworkId());
 		}
 
 		// ----------------------------------------------------------------------

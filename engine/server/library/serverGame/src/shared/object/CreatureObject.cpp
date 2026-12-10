@@ -4817,6 +4817,35 @@ void CreatureObject::applyDamage(const CombatEngineData::DamageData &damageData)
 
 //-----------------------------------------------------------------------
 
+void CreatureObject::applyAtmosphericFlightDebugDamage(int const damage, NetworkId const & attackerId, NetworkId const & weaponId)
+{
+	if (damage <= 0 || isDead() || isIncapacitated())
+		return;
+
+	if (!isAuthoritative())
+	{
+		IGNORE_RETURN(alterAttribute(Attributes::Health, -damage, true, attackerId, true));
+		return;
+	}
+
+	int const appliedDamage = std::max(0, -alterAttribute(Attributes::Health, -damage, false, attackerId, true));
+	if (appliedDamage > 0)
+	{
+		int damageArray[] = {appliedDamage, 0, 0, 0, 0, 0};
+		std::vector<int> damageParam(&damageArray[0], &damageArray[Attributes::NumberOfAttributes]);
+
+		ScriptParams params;
+		params.addParam(attackerId);
+		params.addParam(weaponId);
+		params.addParam(damageParam);
+		IGNORE_RETURN(getScriptObject()->trigAllScripts(Scripting::TRIG_CREATURE_DAMAGED, params));
+	}
+
+	testIncapacitation(attackerId);
+}
+
+//-----------------------------------------------------------------------
+
 /**
  * Changes attrib mod(s) on the creature due to combat damage or healing. Note
  * that only positive attrib mods can be changed
