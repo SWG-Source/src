@@ -1419,10 +1419,13 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 	bool const isMissileWeapon = ShipComponentWeaponManager::isMissile(componentCrc);
 	bool const isCountermeasureWeapon = ShipComponentWeaponManager::isCountermeasure(componentCrc);
+	uint32 const ammoType = isMissileWeapon ? getWeaponAmmoType(weaponChassisSlotType) : 0;
+	bool const isAtmosphericSpaceBomb = isMissileWeapon && !ServerWorld::isSpaceScene() &&
+		getObjVars().hasItem("atmosphericFlight.active") && (ammoType == 12 || ammoType == 13);
 
 	NetworkId missileTargetId = targetId;
 
-	if (!missileTargetId.isValid())
+	if (!isAtmosphericSpaceBomb && !missileTargetId.isValid())
 	{
 		//-- find the target for the missile if applicable
 		if (isMissileWeapon)
@@ -1450,8 +1453,10 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 	if (isMissileWeapon)
 	{
-		uint32 const ammoType = getWeaponAmmoType(weaponChassisSlotType);
-		if (!MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent))
+		bool const fired = isAtmosphericSpaceBomb
+			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p))
+			: MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent);
+		if (!fired)
 		{
 			if (gunnerCreature)
 			{

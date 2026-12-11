@@ -580,6 +580,7 @@ class ConfigServerGame
 		int             maxHousingLots;
 		bool            atmosphericFlightCollisionDamageEnabled;
 		bool            atmosphericFlightDebugNpcGunneryEnabled;
+		bool            atmosphericFlightSpaceBombsEnabled;
 	};
 
   private:
@@ -3738,6 +3739,13 @@ inline bool ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled(void)
 inline bool ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled(void)
 {
 	return data->atmosphericFlightDebugNpcGunneryEnabled;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled(void)
+{
+	return data->atmosphericFlightSpaceBombsEnabled;
 }
 
 #endif

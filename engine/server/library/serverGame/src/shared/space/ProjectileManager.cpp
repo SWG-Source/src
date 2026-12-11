@@ -13,6 +13,7 @@
 #include "serverGame/Client.h"
 #include "serverGame/ConfigServerGame.h"
 #include "serverGame/CreatureObject.h"
+#include "serverGame/MissileManager.h"
 #include "serverGame/PlayerShipController.h"
 #include "serverGame/PvpInternal.h"
 #include "serverGame/ServerWorld.h"
@@ -32,11 +33,14 @@
 #include "swgSharedUtility/Attributes.h"
 #include "sharedMath/MultiShape.h"
 #include "sharedMathArchive/TransformArchive.h"
+#include "sharedNetworkMessages/CreateMissileMessage.h"
 #include "sharedNetworkMessages/CreateProjectileMessage.h"
+#include "sharedNetworkMessages/UpdateMissileMessage.h"
 #include "sharedObject/Appearance.h"
 #include "sharedObject/AppearanceTemplate.h"
 #include "sharedObject/CellProperty.h"
 #include "sharedObject/NetworkIdManager.h"
+#include "sharedTerrain/TerrainObject.h"
 
 // ======================================================================
 
@@ -431,6 +435,107 @@ namespace ProjectileManagerNamespace
 	typedef std::map<ShipWeaponPair, Projectile> ProjectileMap;
 	ProjectileMap s_projectileBeamMap;
 
+	//----------------------------------------------------------------------
+
+	void sendAtmosphericMissileMessage(ShipObject const &owner, GameNetworkMessage const &message)
+	{
+		typedef std::map<ConnectionServerConnection *, std::vector<NetworkId> > DistributionList;
+		DistributionList distributionList;
+		typedef std::set<Client *> ObserverList;
+		ObserverList const &observers = owner.getObservers();
+		for (ObserverList::const_iterator iter = observers.begin(); iter != observers.end(); ++iter)
+		{
+			ServerObject const * const characterObject = (*iter)->getCharacterObject();
+			if (characterObject)
+				distributionList[(*iter)->getConnection()].push_back(characterObject->getNetworkId());
+		}
+
+		for (DistributionList::const_iterator iter = distributionList.begin(); iter != distributionList.end(); ++iter)
+		{
+			GameClientMessage const gameClientMessage(iter->second, true, message);
+			iter->first->send(gameClientMessage, true);
+		}
+	}
+
+	//----------------------------------------------------------------------
+
+	bool findAtmosphericSpaceBombImpact(Vector const &source_w, Vector direction_w, float const range, Vector &impact_w)
+	{
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		if (!terrain || direction_w.magnitudeSquared() <= 0.0f)
+			return false;
+
+		direction_w.normalize();
+		float previousDistance = 0.0f;
+		float const step = 5.0f;
+		for (float distance = step; distance <= range + step; distance += step)
+		{
+			float const clampedDistance = std::min(distance, range);
+			Vector const point = source_w + direction_w * clampedDistance;
+			float terrainHeight = 0.0f;
+			if (terrain->getHeight(point, terrainHeight) && point.y <= terrainHeight)
+			{
+				float low = previousDistance;
+				float high = clampedDistance;
+				for (int iteration = 0; iteration < 8; ++iteration)
+				{
+					float const middle = (low + high) * 0.5f;
+					Vector const sample = source_w + direction_w * middle;
+					float sampleHeight = 0.0f;
+					if (terrain->getHeight(sample, sampleHeight) && sample.y <= sampleHeight)
+						high = middle;
+					else
+						low = middle;
+				}
+
+				impact_w = source_w + direction_w * high;
+				IGNORE_RETURN(terrain->getHeight(impact_w, impact_w.y));
+				return true;
+			}
+
+			previousDistance = clampedDistance;
+			if (clampedDistance >= range)
+				break;
+		}
+		return false;
+	}
+
+	//----------------------------------------------------------------------
+
+	class AtmosphericSpaceBomb
+	{
+	public:
+		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact) :
+			m_owner(&owner),
+			m_missileId(missileId),
+			m_timeToImpact(timeToImpact)
+		{
+		}
+
+		bool update(float const elapsedTime)
+		{
+			ShipObject * const owner = m_owner.getPointer();
+			if (!owner)
+				return false;
+
+			m_timeToImpact -= elapsedTime;
+			if (m_timeToImpact > 0.0f)
+				return true;
+
+			UpdateMissileMessage const impactMessage(m_missileId, NetworkId::cms_invalid, 0, UpdateMissileMessage::UT_hit);
+			sendAtmosphericMissileMessage(*owner, impactMessage);
+			return false;
+		}
+
+	private:
+		Watcher<ShipObject> m_owner;
+		int m_missileId;
+		float m_timeToImpact;
+	};
+
+	std::vector<AtmosphericSpaceBomb> s_atmosphericSpaceBombs;
+	int s_nextAtmosphericSpaceBombId = 1000000000;
+
 
 	// ======================================================================
 }
@@ -494,6 +599,42 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 
 //----------------------------------------------------------------------
 
+bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p)
+{
+	UNREF(pilotClient);
+	if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || ServerWorld::isSpaceScene() ||
+		!owner.isPlayerShip() || !owner.getObjVars().hasItem("atmosphericFlight.active") || owner.isTurret(weaponIndex) ||
+		(missileType != 12 && missileType != 13))
+		return false;
+
+	Vector const source_w = transform_p.getPosition_p();
+	if (owner.findPosition_w().magnitudeBetween(source_w) > 100.0f)
+		return false;
+
+	float const range = std::min(400.0f, owner.getWeaponRange(weaponIndex));
+	Vector impact_w;
+	if (range <= 0.0f || !findAtmosphericSpaceBombImpact(source_w, transform_p.getLocalFrameK_p(), range, impact_w))
+		return false;
+
+	float const speed = MissileManager::getInstance().getSpeedByMissileType(missileType);
+	if (speed <= 0.0f)
+		return false;
+
+	float const distance = source_w.magnitudeBetween(impact_w);
+	float const timeToImpact = std::max(MissileManager::getInstance().getMinTimeByMissileType(missileType), distance / speed);
+	int const missileId = s_nextAtmosphericSpaceBombId++;
+	if (s_nextAtmosphericSpaceBombId < 1000000000)
+		s_nextAtmosphericSpaceBombId = 1000000000;
+
+	CreateMissileMessage const createMessage(missileId, owner.getNetworkId(), NetworkId::cms_invalid,
+		source_w, impact_w, static_cast<int>(ceil(timeToImpact)), missileType, weaponIndex, ShipChassisSlotType::SCST_invalid);
+	sendAtmosphericMissileMessage(owner, createMessage);
+	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact));
+	return true;
+}
+
+//----------------------------------------------------------------------
+
 void ProjectileManager::stopBeam(ShipObject & shipOwner, int weaponIndex)
 {
 	ShipWeaponPair const key(shipOwner.getNetworkId(), weaponIndex);
@@ -504,6 +645,20 @@ void ProjectileManager::stopBeam(ShipObject & shipOwner, int weaponIndex)
 
 void ProjectileManager::update(float timePassed) // static
 {
+	{
+		unsigned int i = 0;
+		while (i < s_atmosphericSpaceBombs.size())
+		{
+			if (s_atmosphericSpaceBombs[i].update(timePassed))
+				++i;
+			else
+			{
+				s_atmosphericSpaceBombs[i] = s_atmosphericSpaceBombs[s_atmosphericSpaceBombs.size() - 1];
+				s_atmosphericSpaceBombs.pop_back();
+			}
+		}
+	}
+
 	{
 		// Call Projectile::update all projectiles, removing from the vector if Projectile::update() returns false
 		unsigned int i = 0;

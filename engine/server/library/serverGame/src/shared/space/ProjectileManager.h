@@ -22,6 +22,7 @@ class ProjectileManager
 public:
 
 	static void create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Transform const & transform_p, float length, float speed, float duration, bool const fromAutoTurret);
+	static bool createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int weaponIndex, int missileType, Transform const &transform_p);
 	static void stopBeam(ShipObject & shipOwner, int weaponIndex);
 	static void update(float timePassed);
 };

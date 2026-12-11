@@ -79,6 +79,7 @@ void ConfigServerGame::install(void)
 	KEY_FLOAT   (combatDamageDelaySeconds,  0.0);
 	KEY_BOOL    (atmosphericFlightCollisionDamageEnabled, false);
 	KEY_BOOL    (atmosphericFlightDebugNpcGunneryEnabled, false);
+	KEY_BOOL    (atmosphericFlightSpaceBombsEnabled, false);
 	KEY_INT     (triggerVolumeSystem, 2);
 	KEY_INT     (defaultAutoExpireTargetDuration, 6);
 	KEY_FLOAT   (interiorTargetDurationFactor, 1.0);
