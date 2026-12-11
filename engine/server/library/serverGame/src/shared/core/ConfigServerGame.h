@@ -1072,6 +1072,7 @@ class ConfigServerGame
 	static int              getMaxHousingLots();
 	static bool             getAtmosphericFlightCollisionDamageEnabled();
 	static bool             getAtmosphericFlightDebugNpcGunneryEnabled();
+	static bool             getAtmosphericFlightSpaceBombsEnabled();
 };
 
 //-----------------------------------------------------------------------
