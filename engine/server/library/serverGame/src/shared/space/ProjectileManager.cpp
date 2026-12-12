@@ -12,6 +12,7 @@
 #include "serverGame/ConnectionServerConnection.h"
 #include "serverGame/Client.h"
 #include "serverGame/ConfigServerGame.h"
+#include "serverGame/CreatureObject.h"
 #include "serverGame/MissileManager.h"
 #include "serverGame/PlayerShipController.h"
 #include "serverGame/PvpInternal.h"
@@ -254,7 +255,15 @@ namespace ProjectileManagerNamespace
 			// Our projectile has hit a server object. Fire off a OnShipHit Trigger for that object.
 			// If our object is a ship, then we check PvP rules before damaging the target.
 			ShipObject * const actorShip = m_owner.getPointer();
-			ShipObject * const targetShip = target.asShipObject();
+			ServerObject * damageTarget = &target;
+			CreatureObject * const collidedCreature = target.asCreatureObject();
+			if (collidedCreature && !collidedCreature->isPlayerControlled())
+			{
+				CreatureObject * const rider = collidedCreature->getPrimaryMountingRider();
+				if (rider && rider->isPlayerControlled())
+					damageTarget = rider;
+			}
+			ShipObject * const targetShip = damageTarget->asShipObject();
 
 /*
 			DEBUG_REPORT_LOG(actorShip && targetShip, ("%s shooting %s (%s).\n",
@@ -287,7 +296,7 @@ namespace ProjectileManagerNamespace
 					params.addParam(collisionPosition_o.y);
 					params.addParam(collisionPosition_o.z);
 					if(!targetShip) // For Non ship objects. Just trigger the event.
-						IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
+						IGNORE_RETURN(damageTarget->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
 					if(targetShip  && canAttackShip(*actorShip, *targetShip)) // For ship objects AND PvP rule is OK
 					{
 						// Trigger event and decrease ship HP.
@@ -299,7 +308,7 @@ namespace ProjectileManagerNamespace
 				// trigger attacker that they hit
 				{
 					ScriptParams params;
-					params.addParam(target.getNetworkId());
+					params.addParam(damageTarget->getNetworkId());
 					params.addParam(m_weaponIndex);
 					params.addParam(actualComponentHit);
 					IGNORE_RETURN(actorShip->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HITTING, params));
