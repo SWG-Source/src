@@ -579,7 +579,6 @@ class ConfigServerGame
 
 		int             maxHousingLots;
 		bool            atmosphericFlightCollisionDamageEnabled;
-		bool            atmosphericFlightDebugNpcGunneryEnabled;
 		bool            atmosphericFlightSpaceBombsEnabled;
 		bool            atmosphericFlightPvpEnabled;
 	};
@@ -1072,7 +1071,6 @@ class ConfigServerGame
 
 	static int              getMaxHousingLots();
 	static bool             getAtmosphericFlightCollisionDamageEnabled();
-	static bool             getAtmosphericFlightDebugNpcGunneryEnabled();
 	static bool             getAtmosphericFlightSpaceBombsEnabled();
 	static bool             getAtmosphericFlightPvpEnabled();
 };
@@ -3735,13 +3733,6 @@ inline int ConfigServerGame::getMaxHousingLots(void)
 inline bool ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled(void)
 {
 	return data->atmosphericFlightCollisionDamageEnabled;
-}
-
-//-----------------------------------------------------------------------
-
-inline bool ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled(void)
-{
-	return data->atmosphericFlightDebugNpcGunneryEnabled;
 }
 
 //-----------------------------------------------------------------------
