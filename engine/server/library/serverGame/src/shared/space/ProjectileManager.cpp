@@ -254,6 +254,22 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
+		bool canAttackShip(ShipObject const &actorShip, ShipObject const &targetShip) const
+		{
+			if (!Pvp::canAttack(actorShip, targetShip))
+				return false;
+
+			bool const atmosphericPlayerPvp =
+				!ServerWorld::isSpaceScene() &&
+				actorShip.isPlayerShip() &&
+				targetShip.isPlayerShip() &&
+				(actorShip.getObjVars().hasItem("atmosphericFlight.active") || targetShip.getObjVars().hasItem("atmosphericFlight.active"));
+
+			return !atmosphericPlayerPvp || ConfigServerGame::getAtmosphericFlightPvpEnabled();
+		}
+
+		// ----------------------------------------------------------------------
+
 		bool projectileCollidesWith(Object const &target) const
 		{
 			// Projectiles collide with anything that isn't a friendly, visible, non-capital ship
@@ -264,7 +280,7 @@ namespace ProjectileManagerNamespace
 			    && (   !targetShip
 			        || (   targetShip->isVisible()
 			            && (   targetShip->isCapitalShip()
-			                || Pvp::canAttack(*actorShip, *targetShip)))))
+			                || canAttackShip(*actorShip, *targetShip)))))
 				return true;
 			return false;
 		}
@@ -310,7 +326,7 @@ namespace ProjectileManagerNamespace
 					params.addParam(collisionPosition_o.z);
 					if(!targetShip) // For Non ship objects. Just trigger the event.
 						IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
-					if(targetShip  && Pvp::canAttack(*actorShip, *targetShip)) // For ship objects AND PvP rule is OK
+					if(targetShip  && canAttackShip(*actorShip, *targetShip)) // For ship objects AND PvP rule is OK
 					{
 						// Trigger event and decrease ship HP.
 						IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));

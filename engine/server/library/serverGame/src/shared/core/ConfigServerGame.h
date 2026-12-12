@@ -581,6 +581,7 @@ class ConfigServerGame
 		bool            atmosphericFlightCollisionDamageEnabled;
 		bool            atmosphericFlightDebugNpcGunneryEnabled;
 		bool            atmosphericFlightSpaceBombsEnabled;
+		bool            atmosphericFlightPvpEnabled;
 	};
 
   private:
@@ -1073,6 +1074,7 @@ class ConfigServerGame
 	static bool             getAtmosphericFlightCollisionDamageEnabled();
 	static bool             getAtmosphericFlightDebugNpcGunneryEnabled();
 	static bool             getAtmosphericFlightSpaceBombsEnabled();
+	static bool             getAtmosphericFlightPvpEnabled();
 };
 
 //-----------------------------------------------------------------------
@@ -3747,6 +3749,13 @@ inline bool ConfigServerGame::getAtmosphericFlightDebugNpcGunneryEnabled(void)
 inline bool ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled(void)
 {
 	return data->atmosphericFlightSpaceBombsEnabled;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightPvpEnabled(void)
+{
+	return data->atmosphericFlightPvpEnabled;
 }
 
 #endif
