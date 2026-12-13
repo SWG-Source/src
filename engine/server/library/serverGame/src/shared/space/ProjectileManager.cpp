@@ -23,6 +23,7 @@
 #include "serverScript/ScriptFunctionTable.h"
 #include "serverScript/ScriptParameters.h"
 #include "sharedCollision/CollisionProperty.h"
+#include "sharedCollision/CollisionInfo.h"
 #include "sharedCollision/CollisionWorld.h"
 #include "sharedCollision/Extent.h"
 #include "sharedCollision/SpatialDatabase.h"
@@ -37,12 +38,55 @@
 #include "sharedObject/Appearance.h"
 #include "sharedObject/AppearanceTemplate.h"
 #include "sharedObject/CellProperty.h"
+#include "sharedObject/NetworkIdManager.h"
 #include "sharedTerrain/TerrainObject.h"
 
 // ======================================================================
 
 namespace ProjectileManagerNamespace
 {
+
+	int const cs_ratTargetCondition = 0x20000000; // atmospheric_target_practice / TangibleObject client marker
+	float const cs_ratAimTolerance = 1.0f;
+
+	bool findRatAssistPoint(Vector const & start, Vector const & path, Sphere const & target, Vector & point, float & time)
+	{
+		float const lengthSquared = path.magnitudeSquared();
+		if (lengthSquared <= 0.0f)
+			return false;
+		// Award at closest approach, not at the front edge of the expanded sphere.
+		// This lets an exact obstruction before the target depth win.
+		point = target.getCenter().findClosestPointOnLineSegment(start, start + path);
+		float const radius = target.getRadius() + cs_ratAimTolerance;
+		if ((point - target.getCenter()).magnitudeSquared() > radius * radius)
+			return false;
+		time = clamp(0.0f, (point - start).dot(path) / lengthSquared, 1.0f);
+		return true;
+	}
+
+	bool ratShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, CreatureObject const & target)
+	{
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		if (!terrain)
+			return false;
+		CollisionInfo terrainHit;
+		if (terrain->collide(start, end, terrainHit))
+			return false;
+		ColliderList obstacles;
+		Capsule const path(Sphere(start, 0.01f), end - start);
+		CollisionWorld::getDatabase()->queryFor(static_cast<int>(SpatialDatabase::Q_Physicals), CellProperty::getWorldCellProperty(), true, path, obstacles);
+		for (ColliderList::const_iterator i = obstacles.begin(); i != obstacles.end(); ++i)
+		{
+			Object const & object = NON_NULL(*i)->getOwner();
+			if (&object == &owner || &object == &target || object.getKill())
+				continue;
+			BaseExtent const * const extent = (*i)->getExtent_l();
+			float time;
+			if (extent && extent->intersect(object.rotateTranslate_w2o(start), object.rotateTranslate_w2o(end), nullptr, &time))
+				return false;
+		}
+		return true;
+	}
 
 	// ======================================================================
 
@@ -52,8 +96,10 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam) :
+		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
 			m_owner(&owner),
+			m_selectedRatId(selectedRatId),
+			m_shotOrigin_w(position_w - direction_w * (speed * clamp(0.0f, startDeltaTime, 0.25f))),
 			m_weaponIndex(weaponIndex),
 			m_projectileIndex(projectileIndex),
 			m_targetedComponent(targetedComponent),
@@ -79,6 +125,8 @@ namespace ProjectileManagerNamespace
 
 		Projectile(Projectile const &rhs) :
 			m_owner(rhs.m_owner),
+			m_selectedRatId(rhs.m_selectedRatId),
+			m_shotOrigin_w(rhs.m_shotOrigin_w),
 			m_weaponIndex(rhs.m_weaponIndex),
 			m_projectileIndex(rhs.m_projectileIndex),
 			m_targetedComponent(rhs.m_targetedComponent),
@@ -96,6 +144,8 @@ namespace ProjectileManagerNamespace
 
 		Projectile() :
 			m_owner(nullptr),
+			m_selectedRatId(NetworkId::cms_invalid),
+			m_shotOrigin_w(),
 			m_weaponIndex(0),
 			m_projectileIndex(0),
 			m_targetedComponent(0),
@@ -196,6 +246,33 @@ namespace ProjectileManagerNamespace
 				}
 			}
 
+			CreatureObject * const rat = getSelectedPracticeRat();
+			if (rat && closestObject != rat)
+			{
+				CollisionProperty const * const collision = rat->getCollisionProperty();
+				if (collision)
+				{
+					Sphere const & localSphere = collision->getBoundingSphere_l();
+					Sphere const sphere(rat->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
+					Vector point;
+					float time;
+					if (findRatAssistPoint(projectilePosition_w, projectilePath, sphere, point, time) &&
+						(!closestObject || time < smallestTime) &&
+						ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *rat) &&
+						ratShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *rat))
+					{
+						closestObject = rat;
+						smallestTime = time;
+						collisionPosition_o = rat->rotateTranslate_w2o(point);
+					}
+				}
+			}
+			// Also enforce terrain obstruction for exact hits on the selected rat.
+			if (rat && closestObject == rat &&
+				!ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
+					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat))
+				return false;
+
 			if (closestObject)
 			{
 				ServerObject * const so = closestObject->asServerObject();
@@ -216,6 +293,27 @@ namespace ProjectileManagerNamespace
 		}
 
 		// ----------------------------------------------------------------------
+
+		CreatureObject * getSelectedPracticeRat() const
+		{
+			ShipObject const * const ship = m_owner.getPointer();
+			if (!ship || m_fromAutoTurret || ServerWorld::isSpaceScene() || !ship->isPlayerShip() ||
+				m_weaponIndex < 0 || m_weaponIndex >= ShipChassisSlotType::cms_numWeaponIndices ||
+				ship->isMissile(m_weaponIndex) || ship->isCountermeasure(m_weaponIndex) ||
+				!ship->getObjVars().hasItem("atmosphericFlight.active") || m_selectedRatId == NetworkId::cms_invalid)
+				return nullptr;
+			Object * const object = NetworkIdManager::getObjectById(m_selectedRatId);
+			ServerObject * const serverObject = object ? object->asServerObject() : nullptr;
+			CreatureObject * const rat = serverObject ? serverObject->asCreatureObject() : nullptr;
+			if (!rat || !rat->isInWorld() || !rat->isInWorldCell() || rat->isPlayerControlled() ||
+				rat->isDead() || rat->isIncapacitated() || !rat->hasCondition(cs_ratTargetCondition) ||
+				rat->hasCondition(TangibleObject::C_invulnerable) || rat->getMasterId() != NetworkId::cms_invalid ||
+				PvpInternal::isPet(*rat) || rat->getObjVars().hasItem("storytellerid") ||
+				ship->findPosition_w().magnitudeBetween(rat->findPosition_w()) > 500.0f)
+				return nullptr;
+			// The script still independently validates type, PvP, speed and weapon.
+			return rat;
+		}
 
 		bool canAttackShip(ShipObject const &actorShip, ShipObject const &targetShip) const
 		{
@@ -326,6 +424,8 @@ namespace ProjectileManagerNamespace
 	private:
 
 		Watcher<ShipObject> m_owner;
+		NetworkId m_selectedRatId;
+		Vector m_shotOrigin_w;
 		int m_weaponIndex;
 		int m_projectileIndex;
 		int m_targetedComponent;
@@ -460,7 +560,10 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 {
 	bool const isBeam = owner.isBeamWeapon(weaponIndex);
 
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam);
+	ServerObject const * const character = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
+	CreatureObject const * const gunner = character ? character->asCreatureObject() : nullptr;
+	NetworkId const selectedRatId = gunner && !fromAutoTurret && !ServerWorld::isSpaceScene() ? gunner->getLookAtTarget() : NetworkId::cms_invalid;
+	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId);
 
 	if (isBeam)
 	{
