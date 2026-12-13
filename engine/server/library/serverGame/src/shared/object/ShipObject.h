@@ -14,6 +14,8 @@
 #include "serverGame/TangibleObject.h"
 #include "sharedGame/ShipChassisSlotType.h"
 
+#include <set>
+
 // ======================================================================
 
 class AppearanceTemplate;
@@ -23,6 +25,7 @@ class ServerShipObjectTemplate;
 class ShipComponentData;
 class ShipComponentDataEngine;
 class Timer;
+class TriggerVolume;
 
 // ======================================================================
 
@@ -77,12 +80,16 @@ public:
 
 	virtual Controller *createDefaultController();
 	virtual void onAddedToWorld();
+	virtual void onRemovingFromWorld();
 	virtual void onContainerGainItem(ServerObject &item, ServerObject *source, ServerObject *transferer);
 	virtual void onContainerChildGainItem(ServerObject &item, ServerObject *source, ServerObject *transferer);
 	virtual void onContainerLostItem(ServerObject *destination, ServerObject &item, ServerObject *transferer);
 	virtual void onContainerChildLostItem(ServerObject *destination, ServerObject &item, ServerObject *source, ServerObject *transferer);
 	virtual bool isVisibleOnClient(const Client & client) const;
 	virtual void onLoadingScreenComplete();
+	virtual void onAddedToTriggerVolume(TriggerVolume & triggerVolume);
+	virtual void onRemovedFromTriggerVolume(TriggerVolume & triggerVolume);
+	virtual const std::set<TriggerVolume *> * getTriggerVolumeEntered() const;
 
 	CreatureObject const *getPilot() const;
 	CreatureObject *getPilot();
@@ -452,6 +459,7 @@ protected:
 	virtual void calcPvpableState();
 	virtual void endBaselines();
 	virtual void virtualOnSetAuthority();
+	virtual void virtualOnReleaseAuthority();
 	virtual void handleGunnerChange(ServerObject const &player);
 
 private:
@@ -460,6 +468,9 @@ private:
 	ShipObject &operator=(ShipObject const &);
 
 	void constructFromTemplate();
+	void logAtmosphericFlightLifecycle(char const *event) const;
+	bool restoreAtmosphericClientControl();
+	void refreshAtmosphericPassengerObservations();
 
 	//-- Implementation of this function is located in generated/Packager.cpp
 	void addMembersToPackages();
@@ -649,6 +660,8 @@ private:
 	float m_invulnerabilityTimer;
 	Timer * m_boosterAvailableTimer;
 	float m_fastestWeaponProjectileSpeed;
+	std::set<TriggerVolume *> m_triggerVolumeEntered;
+	float m_atmosphericControlRestoreSecondsRemaining;
 
 private:
 //BPM ShipObject : TangibleObject // Begin persisted members.

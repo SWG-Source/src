@@ -115,6 +115,7 @@ protected:
 	Timer * const m_attackTargetDecayTimer;
 	bool m_enemyCheckQueued;
 	ShipTurretTargetingSystem * m_turretTargetingSystem;
+	uint32 m_lastAtmosphericCollisionDamageTime;
 
 private:
 

@@ -736,6 +736,12 @@ void GameServer::dropClient(const NetworkId& oid, const bool immediate)
 	DEBUG_REPORT_LOG(true,("Dropping client %s\n",oid.getValueString().c_str()));
 
 	const ClientMap::iterator i = m_clients->find(oid);
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-drop-client character=%s process=%u immediate=%s clientFound=%s controlledObjects=%u\n",
+		oid.getValueString().c_str(),
+		getProcessId(),
+		immediate ? "yes" : "no",
+		i != m_clients->end() ? "yes" : "no",
+		i != m_clients->end() ? static_cast<unsigned int>((*i).second->getControlledObjects().size()) : 0));
 	if(i != m_clients->end())
 	{
 		Client* client = const_cast<Client *>((*i).second);
@@ -1202,6 +1208,13 @@ void GameServer::receiveMessage(const MessageDispatch::Emitter & source, const M
 			static const std::string loginTrace("TRACE_LOGIN");
 			ri = static_cast<GameNetworkMessage const &>(message).getByteStream().begin();
 			AuthTransferClientMessage const msg(ri);
+			REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-auth-transfer-client character=%s process=%u sourceGameServer=%u existingClient=%s skipLoadScreen=%s observedObjects=%u\n",
+				msg.getNetworkId().getValueString().c_str(),
+				getProcessId(),
+				msg.getSourceServerPid(),
+				m_clients->find(msg.getNetworkId()) != m_clients->end() ? "yes" : "no",
+				msg.getSkipLoadScreen() ? "yes" : "no",
+				static_cast<unsigned int>(msg.getObservedObjects().size())));
 			LOG(loginTrace, ("AuthTransferClientMessage(%s)", msg.getNetworkId().getValueString().c_str()));
 
 			//@todo make sure this holds up with non players (like vehicles)
@@ -1638,6 +1651,11 @@ void GameServer::receiveMessage(const MessageDispatch::Emitter & source, const M
 			MESSAGE_PROFILER_BLOCK("DropClient");
 			ri = static_cast<GameNetworkMessage const &>(message).getByteStream().begin();
 			DropClient const msg(ri);
+			REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-receive-drop-client character=%s process=%u immediate=%s clientFound=%s\n",
+				msg.getNetworkId().getValueString().c_str(),
+				getProcessId(),
+				msg.getImmediate() ? "yes" : "no",
+				m_clients->find(msg.getNetworkId()) != m_clients->end() ? "yes" : "no"));
 			dropClient(msg.getNetworkId(), msg.getImmediate());
 
 			break;

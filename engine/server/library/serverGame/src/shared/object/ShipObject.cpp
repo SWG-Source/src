@@ -11,6 +11,7 @@
 #include "UnicodeUtils.h"
 #include "serverGame/AiShipController.h"
 #include "serverGame/Chat.h"
+#include "serverGame/Client.h"
 #include "serverGame/ConfigServerGame.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
@@ -36,6 +37,7 @@
 #include "serverGame/ShipComponentDataShield.h"
 #include "serverGame/ShipComponentDataWeapon.h"
 #include "serverGame/ShipController.h"
+#include "serverGame/TriggerVolume.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptParameters.h"
 #include "sharedFoundation/BitArray.h"
@@ -366,7 +368,9 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_movementPercent(1.0f),
 	m_invulnerabilityTimer(0.f),
 	m_boosterAvailableTimer(new Timer(0.0f)),
-	m_fastestWeaponProjectileSpeed(0.0f)
+	m_fastestWeaponProjectileSpeed(0.0f),
+	m_triggerVolumeEntered(),
+	m_atmosphericControlRestoreSecondsRemaining(0.0f)
 {
 	m_weaponRefireTimers = new Timer[ShipChassisSlotType::cms_numWeaponIndices];
 
@@ -405,6 +409,18 @@ ShipObject::~ShipObject()
 	//-- This must be the first line in the destructor to invalidate any watchers watching this object
 	nullWatchers();
 
+	// A ship should have been removed from every trigger volume before destruction.
+	// Clean up any stale memberships so a volume cannot retain a dangling pointer.
+	for (std::set<TriggerVolume *>::const_iterator i = m_triggerVolumeEntered.begin(); i != m_triggerVolumeEntered.end(); ++i)
+	{
+		WARNING(true, ("ShipObject (%s) being destroyed but hasn't been removed from TriggerVolume (%s) owned by (%s)",
+			getDebugInformation().c_str(),
+			(*i)->getName().c_str(),
+			(*i)->getOwner().getDebugInformation().c_str()));
+
+		(*i)->objectDestroyed(*this);
+	}
+
 	delete m_boosterAvailableTimer;
 	m_boosterAvailableTimer = nullptr;
 	
@@ -422,6 +438,33 @@ ShipObject::~ShipObject()
 
 	delete m_autoAggroImmuneTimer;
 	delete m_turretWeaponIndices;
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onAddedToTriggerVolume(TriggerVolume & triggerVolume)
+{
+	WARNING(!isInWorld(), ("ShipObject (%s) not in world but being added to TriggerVolume (%s) owned by (%s)",
+		getDebugInformation().c_str(),
+		triggerVolume.getName().c_str(),
+		triggerVolume.getOwner().getDebugInformation().c_str()));
+
+	IGNORE_RETURN(m_triggerVolumeEntered.insert(&triggerVolume));
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onRemovedFromTriggerVolume(TriggerVolume & triggerVolume)
+{
+	// Do not dereference triggerVolume here; this can be called by its destructor.
+	IGNORE_RETURN(m_triggerVolumeEntered.erase(&triggerVolume));
+}
+
+// ----------------------------------------------------------------------
+
+const std::set<TriggerVolume *> * ShipObject::getTriggerVolumeEntered() const
+{
+	return &m_triggerVolumeEntered;
 }
 
 // ----------------------------------------------------------------------
@@ -484,6 +527,29 @@ void ShipObject::virtualOnSetAuthority()
 	if (isPlayerShip())
 		m_guildId = GuildInterface::getGuildId(getOwnerId());
 	TangibleObject::virtualOnSetAuthority();
+
+	logAtmosphericFlightLifecycle("authority-acquired");
+
+	// During an intra-scene authority transfer the destination receives the
+	// pending Client before the SetAuthoritativeMessage.  The Client's first
+	// attempt to attach therefore sees a non-authoritative pilot and is
+	// rejected.  Restore control after the complete ship containment hierarchy
+	// has become authoritative, with a short retry window for message ordering.
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && isInWorld())
+	{
+		m_atmosphericControlRestoreSecondsRemaining = 5.0f;
+		IGNORE_RETURN(restoreAtmosphericClientControl());
+	}
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::virtualOnReleaseAuthority()
+{
+	m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+	logAtmosphericFlightLifecycle("authority-released");
+
+	TangibleObject::virtualOnReleaseAuthority();
 }
 
 // ----------------------------------------------------------------------
@@ -509,6 +575,135 @@ void ShipObject::onAddedToWorld()
 
 	NON_NULL(safe_cast<ShipController *>(getController()))->onAddedToWorld();
 	TangibleObject::onAddedToWorld();
+	logAtmosphericFlightLifecycle("added-to-world");
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::onRemovingFromWorld()
+{
+	if (isPlayerShip() && !ServerWorld::isSpaceScene())
+	{
+		CreatureObject const * const pilot = getPilot();
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-removing-from-world ship=%s process=%u authoritative=%s unloading=%s client=%s pilot=%s loadWith=%s\n",
+			getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			isUnloading() ? "yes" : "no",
+			getClient() ? "attached" : "none",
+			pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+			getLoadWith().getValueString().c_str()));
+	}
+	logAtmosphericFlightLifecycle("removing-from-world");
+	TangibleObject::onRemovingFromWorld();
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::logAtmosphericFlightLifecycle(char const * const event) const
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene())
+		return;
+
+	CreatureObject const * const pilot = getPilot();
+	if (!isInWorld() && !getClient() && !pilot)
+		return;
+
+	Vector const & position = getPosition_w();
+	REPORT_LOG(true, ("Atmospheric ship lifecycle: event=%s ship=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) client=%s pilot=%s pilotClient=%s triggerVolumes=%u\n",
+		event,
+		getNetworkId().getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		isAuthoritative() ? "yes" : "no",
+		isInWorld() ? "yes" : "no",
+		position.x,
+		position.y,
+		position.z,
+		getClient() ? "attached" : "none",
+		pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+		pilot && pilot->getClient() ? "attached" : "none",
+		static_cast<unsigned int>(m_triggerVolumeEntered.size())));
+}
+
+// ----------------------------------------------------------------------
+
+bool ShipObject::restoreAtmosphericClientControl()
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene() || !isInWorld() || !isAuthoritative())
+	{
+		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+		return true;
+	}
+
+	CreatureObject * const pilot = getPilot();
+	if (!pilot || !pilot->isAuthoritative())
+		return false;
+
+	Client * client = pilot->getClient();
+	if (!client)
+		client = GameServer::getInstance().getClient(pilot->getNetworkId());
+
+	if (!client)
+		return false;
+
+	if (!pilot->getClient())
+		IGNORE_RETURN(pilot->checkAndAddClientControl(client));
+
+	if (pilot->getClient() == client && !client->isControlled(getNetworkId()))
+		client->addControlledObject(*this);
+
+	bool const restored = pilot->getClient() == client && getClient() == client && client->isControlled(getNetworkId());
+	if (restored)
+	{
+		refreshAtmosphericPassengerObservations();
+		m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+		REPORT_LOG(true, ("Atmospheric control restored: ship=%s pilot=%s process=%u position=(%.2f,%.2f,%.2f)\n",
+			getNetworkId().getValueString().c_str(),
+			pilot->getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			getPosition_w().x,
+			getPosition_w().y,
+			getPosition_w().z));
+	}
+
+	return restored;
+}
+
+// ----------------------------------------------------------------------
+
+void ShipObject::refreshAtmosphericPassengerObservations()
+{
+	if (!isPlayerShip() || ServerWorld::isSpaceScene() || !isInWorld() || !getObjVars().hasItem("atmosphericFlight.active"))
+		return;
+
+	std::set<Client *> passengerClients;
+	std::vector<CreatureObject *> passengers;
+	findAllPassengers(passengers, true);
+	for (std::vector<CreatureObject *>::const_iterator i = passengers.begin(); i != passengers.end(); ++i)
+	{
+		Client * const client = (*i)->getClient();
+		if (client)
+			passengerClients.insert(client);
+	}
+
+	if (passengerClients.empty())
+		return;
+
+	for (std::set<TriggerVolume *>::const_iterator i = m_triggerVolumeEntered.begin(); i != m_triggerVolumeEntered.end(); ++i)
+	{
+		TriggerVolume * const triggerVolume = *i;
+		if (!triggerVolume || !triggerVolume->isNetworkTriggerVolume())
+			continue;
+
+		for (std::set<Client *>::const_iterator j = passengerClients.begin(); j != passengerClients.end(); ++j)
+			ObserveTracker::onClientEnteredNetworkTriggerVolume(**j, *triggerVolume);
+	}
+
+	DEBUG_REPORT_LOG(ConfigServerGame::getLogObservers(),
+		("atmospheric passenger observations refreshed: ship=%s clients=%u triggerVolumes=%u\n",
+		getNetworkId().getValueString().c_str(),
+		static_cast<unsigned int>(passengerClients.size()),
+		static_cast<unsigned int>(m_triggerVolumeEntered.size())));
 }
 
 // ----------------------------------------------------------------------
@@ -520,6 +715,9 @@ void ShipObject::onContainerGainItem(ServerObject &item, ServerObject *source, S
 		handleGunnerChange(item);
 
 	TangibleObject::onContainerGainItem(item, source, transferer);
+
+	if (item.isPlayerControlled())
+		refreshAtmosphericPassengerObservations();
 }
 
 // ----------------------------------------------------------------------
@@ -538,12 +736,25 @@ void ShipObject::onContainerChildGainItem(ServerObject &item, ServerObject *sour
 
 	// chain to base class
 	TangibleObject::onContainerChildGainItem(item, source, transferer);
+
+	if (item.isPlayerControlled())
+		refreshAtmosphericPassengerObservations();
 }
 
 // ----------------------------------------------------------------------
 
 void ShipObject::onContainerLostItem(ServerObject *destination, ServerObject &item, ServerObject *transferer)
 {
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && item.isPlayerControlled())
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-container-lost-player ship=%s player=%s process=%u authoritative=%s destination=%s transferer=%s unloading=%s\n",
+			getNetworkId().getValueString().c_str(),
+			item.getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			destination ? destination->getNetworkId().getValueString().c_str() : "world",
+			transferer ? transferer->getNetworkId().getValueString().c_str() : "none",
+			isUnloading() ? "yes" : "no"));
+
 	// notify of gunner remove if needed
 	if (item.isPlayerControlled())
 		handleGunnerChange(item);
@@ -555,6 +766,17 @@ void ShipObject::onContainerLostItem(ServerObject *destination, ServerObject &it
 
 void ShipObject::onContainerChildLostItem(ServerObject *destination, ServerObject &item, ServerObject *source, ServerObject *transferer)
 {
+	if (isPlayerShip() && !ServerWorld::isSpaceScene() && item.isPlayerControlled())
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=ship-child-container-lost-player ship=%s player=%s process=%u authoritative=%s source=%s destination=%s transferer=%s unloading=%s\n",
+			getNetworkId().getValueString().c_str(),
+			item.getNetworkId().getValueString().c_str(),
+			GameServer::getInstance().getProcessId(),
+			isAuthoritative() ? "yes" : "no",
+			source ? source->getNetworkId().getValueString().c_str() : "none",
+			destination ? destination->getNetworkId().getValueString().c_str() : "world",
+			transferer ? transferer->getNetworkId().getValueString().c_str() : "none",
+			isUnloading() ? "yes" : "no"));
+
 	// notify of gunner remove if needed
 	if (item.isPlayerControlled())
 		handleGunnerChange(item);
@@ -569,8 +791,13 @@ bool ShipObject::isVisibleOnClient(Client const &client) const
 	if (!TangibleObject::isVisibleOnClient(client))
 		return false;
 
-	// In ground scenes, ships in the world are only visible to clients they contain, and gods
+	// In ground scenes, ordinary ships in the world are only visible to clients
+	// they contain, and gods.  An active atmospheric ship is a moving world
+	// object and uses its network trigger volume to determine which nearby
+	// clients should observe it.
 	if (client.isGod() || !isInWorld() || ServerWorld::isSpaceScene())
+		return true;
+	if (isPlayerShip() && getObjVars().hasItem("atmosphericFlight.active"))
 		return true;
 
 	for (ServerObject const *o = client.getCharacterObject(); o; o = safe_cast<ServerObject const *>(ContainerInterface::getContainedByObject(*o)))
@@ -737,6 +964,28 @@ float ShipObject::alter(float const elapsedTime)
 
 	if (!isInWorld())
 		return TangibleObject::alter(elapsedTime);
+
+	if (m_atmosphericControlRestoreSecondsRemaining > 0.0f)
+	{
+		if (!restoreAtmosphericClientControl())
+		{
+			m_atmosphericControlRestoreSecondsRemaining -= elapsedTime;
+			if (m_atmosphericControlRestoreSecondsRemaining <= 0.0f)
+			{
+				m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+				CreatureObject const * const pilot = getPilot();
+				REPORT_LOG(true, ("Atmospheric control restore timed out: ship=%s pilot=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f)\n",
+					getNetworkId().getValueString().c_str(),
+					pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+					GameServer::getInstance().getProcessId(),
+					isAuthoritative() ? "yes" : "no",
+					isInWorld() ? "yes" : "no",
+					getPosition_w().x,
+					getPosition_w().y,
+					getPosition_w().z));
+			}
+		}
+	}
 
 	if (!m_boosterAvailableTimer->isExpired())
 		m_boosterAvailableTimer->updateNoReset(elapsedTime);
@@ -1170,10 +1419,13 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 	bool const isMissileWeapon = ShipComponentWeaponManager::isMissile(componentCrc);
 	bool const isCountermeasureWeapon = ShipComponentWeaponManager::isCountermeasure(componentCrc);
+	uint32 const ammoType = isMissileWeapon ? getWeaponAmmoType(weaponChassisSlotType) : 0;
+	bool const isAtmosphericSpaceBomb = isMissileWeapon && !ServerWorld::isSpaceScene() &&
+		getObjVars().hasItem("atmosphericFlight.active") && (ammoType == 12 || ammoType == 13);
 
 	NetworkId missileTargetId = targetId;
 
-	if (!missileTargetId.isValid())
+	if (!isAtmosphericSpaceBomb && !missileTargetId.isValid())
 	{
 		//-- find the target for the missile if applicable
 		if (isMissileWeapon)
@@ -1201,8 +1453,10 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 	if (isMissileWeapon)
 	{
-		uint32 const ammoType = getWeaponAmmoType(weaponChassisSlotType);
-		if (!MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent))
+		bool const fired = isAtmosphericSpaceBomb
+			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p))
+			: MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent);
+		if (!fired)
 		{
 			if (gunnerCreature)
 			{

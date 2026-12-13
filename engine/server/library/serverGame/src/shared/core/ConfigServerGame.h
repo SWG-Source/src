@@ -578,6 +578,9 @@ class ConfigServerGame
 		const char *    serverLoadLevel;
 
 		int             maxHousingLots;
+		bool            atmosphericFlightCollisionDamageEnabled;
+		bool            atmosphericFlightSpaceBombsEnabled;
+		bool            atmosphericFlightPvpEnabled;
 	};
 
   private:
@@ -1067,6 +1070,9 @@ class ConfigServerGame
 	static const char *     getServerLoadLevel();
 
 	static int              getMaxHousingLots();
+	static bool             getAtmosphericFlightCollisionDamageEnabled();
+	static bool             getAtmosphericFlightSpaceBombsEnabled();
+	static bool             getAtmosphericFlightPvpEnabled();
 };
 
 //-----------------------------------------------------------------------
@@ -3720,6 +3726,27 @@ inline const char *ConfigServerGame::getServerLoadLevel()
 inline int ConfigServerGame::getMaxHousingLots(void)
 {
 	return data->maxHousingLots;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled(void)
+{
+	return data->atmosphericFlightCollisionDamageEnabled;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled(void)
+{
+	return data->atmosphericFlightSpaceBombsEnabled;
+}
+
+//-----------------------------------------------------------------------
+
+inline bool ConfigServerGame::getAtmosphericFlightPvpEnabled(void)
+{
+	return data->atmosphericFlightPvpEnabled;
 }
 
 #endif

@@ -10,29 +10,94 @@
 #include "serverGame/ProjectileManager.h"
 
 #include "serverGame/ConnectionServerConnection.h"
+#include "serverGame/Client.h"
+#include "serverGame/ConfigServerGame.h"
+#include "serverGame/CreatureObject.h"
+#include "serverGame/MissileManager.h"
 #include "serverGame/PlayerShipController.h"
+#include "serverGame/PvpInternal.h"
+#include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverNetworkMessages/GameConnectionServerMessages.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptFunctionTable.h"
 #include "serverScript/ScriptParameters.h"
 #include "sharedCollision/CollisionProperty.h"
+#include "sharedCollision/CollisionInfo.h"
 #include "sharedCollision/CollisionWorld.h"
 #include "sharedCollision/Extent.h"
 #include "sharedCollision/SpatialDatabase.h"
+#include "sharedFoundation/ConfigFile.h"
+#include "sharedDebug/Report.h"
 #include "sharedGame/GameObjectTypes.h"
 #include "sharedGame/SharedObjectTemplate.h"
+#include "sharedGame/ShipChassisSlotType.h"
 #include "sharedMath/MultiShape.h"
 #include "sharedMathArchive/TransformArchive.h"
+#include "sharedNetworkMessages/CreateMissileMessage.h"
 #include "sharedNetworkMessages/CreateProjectileMessage.h"
+#include "sharedNetworkMessages/UpdateMissileMessage.h"
 #include "sharedObject/Appearance.h"
 #include "sharedObject/AppearanceTemplate.h"
 #include "sharedObject/CellProperty.h"
+#include "sharedObject/NetworkIdManager.h"
+#include "sharedTerrain/TerrainObject.h"
 
 // ======================================================================
 
 namespace ProjectileManagerNamespace
 {
+
+	int const cs_ratTargetCondition = 0x20000000; // atmospheric_target_practice / TangibleObject client marker
+	float const cs_ratAimTolerance = 1.0f;
+
+	bool findRatAssistPoint(Vector const & start, Vector const & path, Sphere const & target, Vector & point, float & time)
+	{
+		float const lengthSquared = path.magnitudeSquared();
+		if (lengthSquared <= 0.0f)
+			return false;
+		// Award at closest approach, not at the front edge of the expanded sphere.
+		// This lets an exact obstruction before the target depth win.
+		point = target.getCenter().findClosestPointOnLineSegment(start, start + path);
+		float const radius = target.getRadius() + cs_ratAimTolerance;
+		if ((point - target.getCenter()).magnitudeSquared() > radius * radius)
+			return false;
+		time = clamp(0.0f, (point - start).dot(path) / lengthSquared, 1.0f);
+		return true;
+	}
+
+	bool ratShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, CreatureObject const & target, char const ** reason = nullptr)
+	{
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		if (!terrain)
+		{
+			if (reason) *reason = "missing-terrain";
+			return false;
+		}
+		CollisionInfo terrainHit;
+		if (terrain->collide(start, end, terrainHit))
+		{
+			if (reason) *reason = "terrain";
+			return false;
+		}
+		ColliderList obstacles;
+		Capsule const path(Sphere(start, 0.01f), end - start);
+		CollisionWorld::getDatabase()->queryFor(static_cast<int>(SpatialDatabase::Q_Physicals), CellProperty::getWorldCellProperty(), true, path, obstacles);
+		for (ColliderList::const_iterator i = obstacles.begin(); i != obstacles.end(); ++i)
+		{
+			Object const & object = NON_NULL(*i)->getOwner();
+			if (&object == &owner || &object == &target || object.getKill())
+				continue;
+			BaseExtent const * const extent = (*i)->getExtent_l();
+			float time;
+			if (extent && extent->intersect(object.rotateTranslate_w2o(start), object.rotateTranslate_w2o(end), nullptr, &time))
+			{
+				if (reason) *reason = "physical-object";
+				return false;
+			}
+		}
+		return true;
+	}
 
 	// ======================================================================
 
@@ -42,8 +107,12 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam) :
+		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
+			m_diagnostic(false),
+			m_diagnosticDepthReported(false),
 			m_owner(&owner),
+			m_selectedRatId(selectedRatId),
+			m_shotOrigin_w(position_w - direction_w * (speed * clamp(0.0f, startDeltaTime, 0.25f))),
 			m_weaponIndex(weaponIndex),
 			m_projectileIndex(projectileIndex),
 			m_targetedComponent(targetedComponent),
@@ -56,6 +125,13 @@ namespace ProjectileManagerNamespace
 			m_fromAutoTurret(fromAutoTurret)
 		{
 
+			m_diagnostic = ConfigFile::getKeyBool("GameServer", "atmosphericRatDiagnostics", false) && getSelectedPracticeRat();
+			if (m_diagnostic)
+			{
+				REPORT_LOG(true, ("RAT_DIAG_SERVER_FIRE ship=%s target=%s weapon=%d origin=(%.3f,%.3f,%.3f) direction=(%.6f,%.6f,%.6f) latency=%.4f speed=%.3f beam=%d\n",
+					owner.getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),weaponIndex,
+					m_shotOrigin_w.x,m_shotOrigin_w.y,m_shotOrigin_w.z,direction_w.x,direction_w.y,direction_w.z,startDeltaTime,speed,isBeam));
+			}
 				if (isBeam)
 				{
 					//-- offset transform used for beam positioning
@@ -68,7 +144,11 @@ namespace ProjectileManagerNamespace
 		// ----------------------------------------------------------------------
 
 		Projectile(Projectile const &rhs) :
+			m_diagnostic(rhs.m_diagnostic),
+			m_diagnosticDepthReported(rhs.m_diagnosticDepthReported),
 			m_owner(rhs.m_owner),
+			m_selectedRatId(rhs.m_selectedRatId),
+			m_shotOrigin_w(rhs.m_shotOrigin_w),
 			m_weaponIndex(rhs.m_weaponIndex),
 			m_projectileIndex(rhs.m_projectileIndex),
 			m_targetedComponent(rhs.m_targetedComponent),
@@ -85,7 +165,11 @@ namespace ProjectileManagerNamespace
 		//----------------------------------------------------------------------
 
 		Projectile() :
+			m_diagnostic(false),
+			m_diagnosticDepthReported(false),
 			m_owner(nullptr),
+			m_selectedRatId(NetworkId::cms_invalid),
+			m_shotOrigin_w(),
 			m_weaponIndex(0),
 			m_projectileIndex(0),
 			m_targetedComponent(0),
@@ -186,8 +270,57 @@ namespace ProjectileManagerNamespace
 				}
 			}
 
+			char const * diagnosticObstruction = "none";
+			bool assisted = false;
+			CreatureObject * const rat = getSelectedPracticeRat();
+			if (rat && closestObject != rat)
+			{
+				CollisionProperty const * const collision = rat->getCollisionProperty();
+				if (collision)
+				{
+					Sphere const & localSphere = collision->getBoundingSphere_l();
+					Sphere const sphere(rat->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
+					Vector point;
+					float time;
+					if (findRatAssistPoint(projectilePosition_w, projectilePath, sphere, point, time) &&
+						(!closestObject || time < smallestTime) &&
+						ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *rat, &diagnosticObstruction) &&
+						ratShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+					{
+						assisted = true;
+						closestObject = rat;
+						smallestTime = time;
+						collisionPosition_o = rat->rotateTranslate_w2o(point);
+					}
+				}
+			}
+			// Also enforce terrain obstruction for exact hits on the selected rat.
+			if (rat && closestObject == rat &&
+				!ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
+					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+			{
+				logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
+				return false;
+			}
+			if (m_diagnostic && rat && !m_diagnosticDepthReported && rat->getCollisionProperty())
+			{
+				Sphere const & local = rat->getCollisionProperty()->getBoundingSphere_l();
+				Vector const center = rat->rotateTranslate_o2w(local.getCenter());
+				Vector const closest = center.findClosestPointOnLineSegment(projectilePosition_w, projectilePosition_w + projectilePath);
+				if (closestObject || (projectilePosition_w + projectilePath - center).dot(projectilePath) >= 0.f)
+				{
+					m_diagnosticDepthReported = true;
+					REPORT_LOG(true, ("RAT_DIAG_SERVER_DEPTH ship=%s target=%s weapon=%d center=(%.3f,%.3f,%.3f) radius=%.3f segmentDistance=%.3f assist=%d obstruction=%s\n",
+						m_owner->getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),m_weaponIndex,
+						center.x,center.y,center.z,local.getRadius(),(closest-center).magnitude(),assisted,diagnosticObstruction));
+					logDiagnostic("at-target-depth", closestObject, closest, diagnosticObstruction);
+				}
+			}
+
+
 			if (closestObject)
 			{
+				logDiagnostic(assisted ? "assisted-hit" : "exact-hit", closestObject, closestObject->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				ServerObject * const so = closestObject->asServerObject();
 				if (so)
 					trigger(*so, collisionPosition_o);
@@ -202,7 +335,58 @@ namespace ProjectileManagerNamespace
 				m_duration -= elapsedTime;
 			}
 
+			if (m_duration <= 0.f || isBeam)
+				logDiagnostic("no-object-hit", nullptr, projectilePosition_w + projectilePath, diagnosticObstruction);
 			return m_duration > 0.0f;
+		}
+
+		// ----------------------------------------------------------------------
+
+		void logDiagnostic(char const * phase, Object const * hit, Vector const & point, char const * obstruction) const
+		{
+			if (!m_diagnostic) return;
+			// Terrain is observed separately; this probe does not alter collision behavior.
+			CollisionInfo terrainHit;
+			TerrainObject const * terrain = TerrainObject::getConstInstance();
+			bool const terrainBlocked = terrain && terrain->collide(m_shotOrigin_w, point, terrainHit);
+			REPORT_LOG(true, ("RAT_DIAG_SERVER_RESULT phase=%s ship=%s target=%s weapon=%d hit=%s point=(%.3f,%.3f,%.3f) obstruction=%s terrainToPoint=%d\n",
+				phase,m_owner->getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),m_weaponIndex,
+				hit ? hit->getNetworkId().getValueString().c_str() : "none",point.x,point.y,point.z,obstruction,terrainBlocked));
+		}
+
+		CreatureObject * getSelectedPracticeRat() const
+		{
+			ShipObject const * const ship = m_owner.getPointer();
+			if (!ship || m_fromAutoTurret || ServerWorld::isSpaceScene() || !ship->isPlayerShip() ||
+				m_weaponIndex < 0 || m_weaponIndex >= ShipChassisSlotType::cms_numWeaponIndices ||
+				ship->isMissile(m_weaponIndex) || ship->isCountermeasure(m_weaponIndex) ||
+				!ship->getObjVars().hasItem("atmosphericFlight.active") || m_selectedRatId == NetworkId::cms_invalid)
+				return nullptr;
+			Object * const object = NetworkIdManager::getObjectById(m_selectedRatId);
+			ServerObject * const serverObject = object ? object->asServerObject() : nullptr;
+			CreatureObject * const rat = serverObject ? serverObject->asCreatureObject() : nullptr;
+			if (!rat || !rat->isInWorld() || !rat->isInWorldCell() || rat->isPlayerControlled() ||
+				rat->isDead() || rat->isIncapacitated() || !rat->hasCondition(cs_ratTargetCondition) ||
+				rat->hasCondition(TangibleObject::C_invulnerable) || rat->getMasterId() != NetworkId::cms_invalid ||
+				PvpInternal::isPet(*rat) || rat->getObjVars().hasItem("storytellerid") ||
+				ship->findPosition_w().magnitudeBetween(rat->findPosition_w()) > 500.0f)
+				return nullptr;
+			// The script still independently validates type, PvP, speed and weapon.
+			return rat;
+		}
+
+		bool canAttackShip(ShipObject const &actorShip, ShipObject const &targetShip) const
+		{
+			if (!Pvp::canAttack(actorShip, targetShip))
+				return false;
+
+			bool const atmosphericPlayerPvp =
+				!ServerWorld::isSpaceScene() &&
+				actorShip.isPlayerShip() &&
+				targetShip.isPlayerShip() &&
+				(actorShip.getObjVars().hasItem("atmosphericFlight.active") || targetShip.getObjVars().hasItem("atmosphericFlight.active"));
+
+			return !atmosphericPlayerPvp || ConfigServerGame::getAtmosphericFlightPvpEnabled();
 		}
 
 		// ----------------------------------------------------------------------
@@ -217,7 +401,7 @@ namespace ProjectileManagerNamespace
 			    && (   !targetShip
 			        || (   targetShip->isVisible()
 			            && (   targetShip->isCapitalShip()
-			                || Pvp::canAttack(*actorShip, *targetShip)))))
+			                || canAttackShip(*actorShip, *targetShip)))))
 				return true;
 			return false;
 		}
@@ -229,7 +413,15 @@ namespace ProjectileManagerNamespace
 			// Our projectile has hit a server object. Fire off a OnShipHit Trigger for that object.
 			// If our object is a ship, then we check PvP rules before damaging the target.
 			ShipObject * const actorShip = m_owner.getPointer();
-			ShipObject * const targetShip = target.asShipObject();
+			ServerObject * damageTarget = &target;
+			CreatureObject * const collidedCreature = target.asCreatureObject();
+			if (collidedCreature && !collidedCreature->isPlayerControlled())
+			{
+				CreatureObject * const rider = collidedCreature->getPrimaryMountingRider();
+				if (rider && rider->isPlayerControlled())
+					damageTarget = rider;
+			}
+			ShipObject * const targetShip = damageTarget->asShipObject();
 
 /*
 			DEBUG_REPORT_LOG(actorShip && targetShip, ("%s shooting %s (%s).\n",
@@ -262,8 +454,8 @@ namespace ProjectileManagerNamespace
 					params.addParam(collisionPosition_o.y);
 					params.addParam(collisionPosition_o.z);
 					if(!targetShip) // For Non ship objects. Just trigger the event.
-						IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
-					if(targetShip  && Pvp::canAttack(*actorShip, *targetShip)) // For ship objects AND PvP rule is OK
+						IGNORE_RETURN(damageTarget->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
+					if(targetShip  && canAttackShip(*actorShip, *targetShip)) // For ship objects AND PvP rule is OK
 					{
 						// Trigger event and decrease ship HP.
 						IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
@@ -274,7 +466,7 @@ namespace ProjectileManagerNamespace
 				// trigger attacker that they hit
 				{
 					ScriptParams params;
-					params.addParam(target.getNetworkId());
+					params.addParam(damageTarget->getNetworkId());
 					params.addParam(m_weaponIndex);
 					params.addParam(actualComponentHit);
 					IGNORE_RETURN(actorShip->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HITTING, params));
@@ -291,7 +483,11 @@ namespace ProjectileManagerNamespace
 
 	private:
 
+		bool m_diagnostic;
+		bool m_diagnosticDepthReported;
 		Watcher<ShipObject> m_owner;
+		NetworkId m_selectedRatId;
+		Vector m_shotOrigin_w;
 		int m_weaponIndex;
 		int m_projectileIndex;
 		int m_targetedComponent;
@@ -314,6 +510,107 @@ namespace ProjectileManagerNamespace
 	typedef std::map<ShipWeaponPair, Projectile> ProjectileMap;
 	ProjectileMap s_projectileBeamMap;
 
+	//----------------------------------------------------------------------
+
+	void sendAtmosphericMissileMessage(ShipObject const &owner, GameNetworkMessage const &message)
+	{
+		typedef std::map<ConnectionServerConnection *, std::vector<NetworkId> > DistributionList;
+		DistributionList distributionList;
+		typedef std::set<Client *> ObserverList;
+		ObserverList const &observers = owner.getObservers();
+		for (ObserverList::const_iterator iter = observers.begin(); iter != observers.end(); ++iter)
+		{
+			ServerObject const * const characterObject = (*iter)->getCharacterObject();
+			if (characterObject)
+				distributionList[(*iter)->getConnection()].push_back(characterObject->getNetworkId());
+		}
+
+		for (DistributionList::const_iterator iter = distributionList.begin(); iter != distributionList.end(); ++iter)
+		{
+			GameClientMessage const gameClientMessage(iter->second, true, message);
+			iter->first->send(gameClientMessage, true);
+		}
+	}
+
+	//----------------------------------------------------------------------
+
+	bool findAtmosphericSpaceBombImpact(Vector const &source_w, Vector direction_w, float const range, Vector &impact_w)
+	{
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		if (!terrain || direction_w.magnitudeSquared() <= 0.0f)
+			return false;
+
+		direction_w.normalize();
+		float previousDistance = 0.0f;
+		float const step = 5.0f;
+		for (float distance = step; distance <= range + step; distance += step)
+		{
+			float const clampedDistance = std::min(distance, range);
+			Vector const point = source_w + direction_w * clampedDistance;
+			float terrainHeight = 0.0f;
+			if (terrain->getHeight(point, terrainHeight) && point.y <= terrainHeight)
+			{
+				float low = previousDistance;
+				float high = clampedDistance;
+				for (int iteration = 0; iteration < 8; ++iteration)
+				{
+					float const middle = (low + high) * 0.5f;
+					Vector const sample = source_w + direction_w * middle;
+					float sampleHeight = 0.0f;
+					if (terrain->getHeight(sample, sampleHeight) && sample.y <= sampleHeight)
+						high = middle;
+					else
+						low = middle;
+				}
+
+				impact_w = source_w + direction_w * high;
+				IGNORE_RETURN(terrain->getHeight(impact_w, impact_w.y));
+				return true;
+			}
+
+			previousDistance = clampedDistance;
+			if (clampedDistance >= range)
+				break;
+		}
+		return false;
+	}
+
+	//----------------------------------------------------------------------
+
+	class AtmosphericSpaceBomb
+	{
+	public:
+		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact) :
+			m_owner(&owner),
+			m_missileId(missileId),
+			m_timeToImpact(timeToImpact)
+		{
+		}
+
+		bool update(float const elapsedTime)
+		{
+			ShipObject * const owner = m_owner.getPointer();
+			if (!owner)
+				return false;
+
+			m_timeToImpact -= elapsedTime;
+			if (m_timeToImpact > 0.0f)
+				return true;
+
+			UpdateMissileMessage const impactMessage(m_missileId, NetworkId::cms_invalid, 0, UpdateMissileMessage::UT_hit);
+			sendAtmosphericMissileMessage(*owner, impactMessage);
+			return false;
+		}
+
+	private:
+		Watcher<ShipObject> m_owner;
+		int m_missileId;
+		float m_timeToImpact;
+	};
+
+	std::vector<AtmosphericSpaceBomb> s_atmosphericSpaceBombs;
+	int s_nextAtmosphericSpaceBombId = 1000000000;
+
 
 	// ======================================================================
 }
@@ -323,10 +620,12 @@ using namespace ProjectileManagerNamespace;
 
 void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret)
 {
-	UNREF(gunnerClient);
 	bool const isBeam = owner.isBeamWeapon(weaponIndex);
 
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam);
+	ServerObject const * const character = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
+	CreatureObject const * const gunner = character ? character->asCreatureObject() : nullptr;
+	NetworkId const selectedRatId = gunner && !fromAutoTurret && !ServerWorld::isSpaceScene() ? gunner->getLookAtTarget() : NetworkId::cms_invalid;
+	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId);
 
 	if (isBeam)
 	{
@@ -376,6 +675,42 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 
 //----------------------------------------------------------------------
 
+bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p)
+{
+	UNREF(pilotClient);
+	if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || ServerWorld::isSpaceScene() ||
+		!owner.isPlayerShip() || !owner.getObjVars().hasItem("atmosphericFlight.active") || owner.isTurret(weaponIndex) ||
+		(missileType != 12 && missileType != 13))
+		return false;
+
+	Vector const source_w = transform_p.getPosition_p();
+	if (owner.findPosition_w().magnitudeBetween(source_w) > 100.0f)
+		return false;
+
+	float const range = std::min(400.0f, owner.getWeaponRange(weaponIndex));
+	Vector impact_w;
+	if (range <= 0.0f || !findAtmosphericSpaceBombImpact(source_w, transform_p.getLocalFrameK_p(), range, impact_w))
+		return false;
+
+	float const speed = MissileManager::getInstance().getSpeedByMissileType(missileType);
+	if (speed <= 0.0f)
+		return false;
+
+	float const distance = source_w.magnitudeBetween(impact_w);
+	float const timeToImpact = std::max(MissileManager::getInstance().getMinTimeByMissileType(missileType), distance / speed);
+	int const missileId = s_nextAtmosphericSpaceBombId++;
+	if (s_nextAtmosphericSpaceBombId < 1000000000)
+		s_nextAtmosphericSpaceBombId = 1000000000;
+
+	CreateMissileMessage const createMessage(missileId, owner.getNetworkId(), NetworkId::cms_invalid,
+		source_w, impact_w, static_cast<int>(ceil(timeToImpact)), missileType, weaponIndex, ShipChassisSlotType::SCST_invalid);
+	sendAtmosphericMissileMessage(owner, createMessage);
+	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact));
+	return true;
+}
+
+//----------------------------------------------------------------------
+
 void ProjectileManager::stopBeam(ShipObject & shipOwner, int weaponIndex)
 {
 	ShipWeaponPair const key(shipOwner.getNetworkId(), weaponIndex);
@@ -386,6 +721,20 @@ void ProjectileManager::stopBeam(ShipObject & shipOwner, int weaponIndex)
 
 void ProjectileManager::update(float timePassed) // static
 {
+	{
+		unsigned int i = 0;
+		while (i < s_atmosphericSpaceBombs.size())
+		{
+			if (s_atmosphericSpaceBombs[i].update(timePassed))
+				++i;
+			else
+			{
+				s_atmosphericSpaceBombs[i] = s_atmosphericSpaceBombs[s_atmosphericSpaceBombs.size() - 1];
+				s_atmosphericSpaceBombs.pop_back();
+			}
+		}
+	}
+
 	{
 		// Call Projectile::update all projectiles, removing from the vector if Projectile::update() returns false
 		unsigned int i = 0;
@@ -443,4 +792,3 @@ void ProjectileManager::update(float timePassed) // static
 }
 
 // ======================================================================
-

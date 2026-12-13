@@ -368,7 +368,24 @@ void ServerWorldNamespace::issueCollisionFarWarpWarning(Object const &object, Ve
 
 bool isRelevantToTriggerVolumes(Object const &object)
 {
-	return object.getObjectTemplate()->getId() == ServerCreatureObjectTemplate::ServerCreatureObjectTemplate_tag;
+	if (object.getObjectTemplate()->getId() == ServerCreatureObjectTemplate::ServerCreatureObjectTemplate_tag)
+		return true;
+
+	// Player ships normally use SpaceVisibilityManager, but atmospheric flight
+	// controls a player ship in a ground scene.  Let both authoritative and proxy
+	// copies that are actually in the world enter the normal ground network
+	// trigger volumes so observation follows the ship across an intra-planet
+	// authority transfer.  Transfer baselines can briefly create a ship before it
+	// is inserted into the world; processing triggers during that interval leaves
+	// invalid memberships on the incoming copy.
+	if (!ServerWorld::isSpaceScene())
+	{
+		ServerObject const * const serverObject = object.asServerObject();
+		ShipObject const * const shipObject = serverObject ? serverObject->asShipObject() : 0;
+		return object.isInWorld() && shipObject && shipObject->isPlayerShip();
+	}
+
+	return false;
 }
 
 // ----------------------------------------------------------------------

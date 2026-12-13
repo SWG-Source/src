@@ -18,7 +18,7 @@
 
 //======================================================================
 
-CONTROLLER_MESSAGE_IMPLEMENTATION(MessageQueueUpdateShipOnCollision, CM_updateShipOnCollision);
+CONTROLLER_MESSAGE_ALLOW_FROM_CLIENT_IMPLEMENTATION(MessageQueueUpdateShipOnCollision, CM_updateShipOnCollision);
 
 //===================================================================
 

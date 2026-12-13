@@ -10,10 +10,12 @@
 
 #include "UnicodeUtils.h"
 #include "serverGame/Chat.h"
+#include "serverGame/ConfigServerGame.h"
 #include "serverGame/ConnectionServerConnection.h"
 #include "serverGame/MissileManager.h"
 #include "serverGame/ObjectIdManager.h"
 #include "serverGame/ServerObject.h"
+#include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverNetworkMessages/GameConnectionServerMessages.h"
 #include "serverScript/GameScriptObject.h"
@@ -184,7 +186,14 @@ void Missile::impactTarget()
 	{
 		ShipObject * const sourceShip = source->asShipObject();
 		ShipObject * const targetShip = target->asShipObject();
-		if (sourceShip && targetShip && Pvp::canAttack(*sourceShip, *targetShip))
+		bool const atmosphericPlayerPvp =
+			sourceShip && targetShip &&
+			!ServerWorld::isSpaceScene() &&
+			sourceShip->isPlayerShip() &&
+			targetShip->isPlayerShip() &&
+			(sourceShip->getObjVars().hasItem("atmosphericFlight.active") || targetShip->getObjVars().hasItem("atmosphericFlight.active"));
+		if (sourceShip && targetShip && Pvp::canAttack(*sourceShip, *targetShip) &&
+			(!atmosphericPlayerPvp || ConfigServerGame::getAtmosphericFlightPvpEnabled()))
 		{
 			ScriptParams params;
 			params.addParam(m_sourceShip);

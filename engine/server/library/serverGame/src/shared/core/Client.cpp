@@ -480,6 +480,50 @@ void Client::addControlledObject(ServerObject &object) {
 
     //finally set a pointer to the Client object on the object
     object.setClient(*this);
+
+    // Ground-scene player ships use the normal network trigger volumes for
+    // atmospheric observation.  Seed their membership when control is added
+    // so a ship that only rotates after launch does not retain the pilot's old
+    // observation set until it expires.  A later position update will continue
+    // through the same ServerWorld movement path normally.
+    ShipObject const * const controlledShip = object.asShipObject();
+    if (!ServerWorld::isSpaceScene() && controlledShip && controlledShip->isPlayerShip()) {
+        CreatureObject const * const pilot = controlledShip->getPilot();
+        Vector const &position = object.getPosition_w();
+        REPORT_LOG(true, ("Atmospheric client control attached: ship=%s character=%s process=%u authoritative=%s inWorld=%s position=(%.2f,%.2f,%.2f) pilot=%s controlledObjects=%u\n",
+            object.getNetworkId().getValueString().c_str(),
+            getCharacterObjectId().getValueString().c_str(),
+            GameServer::getInstance().getProcessId(),
+            object.isAuthoritative() ? "yes" : "no",
+            object.isInWorld() ? "yes" : "no",
+            position.x,
+            position.y,
+            position.z,
+            pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
+            static_cast<unsigned int>(m_controlledObjects.size())));
+    }
+    if (!ServerWorld::isSpaceScene() && object.isInWorld() && controlledShip && controlledShip->isPlayerShip()) {
+        // Packed ships do not need a far-update volume and can retain a client
+        // cache version while they are in their control device.  Once a player
+        // controls one in a ground scene it is a dynamic world object: nearby
+        // ground clients must receive it just as the pilot receives nearby
+        // ground objects.  Normal space uses SpaceVisibilityManager instead.
+        if (object.getCacheVersion() != 0)
+            object.setCacheVersion(0);
+        if (!object.getNetworkTriggerVolume())
+            object.createFarNetworkUpdateVolume();
+
+        REPORT_LOG(true, ("Atmospheric ground visibility seeded: ship=%s process=%u cacheVersion=%d networkVolume=%s radius=%.2f\n",
+            object.getNetworkId().getValueString().c_str(),
+            GameServer::getInstance().getProcessId(),
+            object.getCacheVersion(),
+            object.getNetworkTriggerVolume() ? "yes" : "no",
+            object.getFarNetworkUpdateRadius()));
+
+        Vector const position = object.getPosition_w();
+        ServerWorld::moveObject(object, position, position);
+    }
+
     ObserveTracker::onObjectControlled(*this, object, m_previousObservedObjects);
 
     // Any objects to be re-controlled have been at this point, so clean up any old objects that are no longer observed
@@ -514,6 +558,11 @@ void Client::addControlledObject(ServerObject &object) {
 // ----------------------------------------------------------------------
 
 void Client::clearControlledObjects() {
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-clear-controlled character=%s process=%u controlledObjects=%u primary=%s\n",
+		m_characterObjectId.getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		static_cast<unsigned int>(m_controlledObjects.size()),
+		m_primaryControlledObject.getValueString().c_str()));
     while (!m_controlledObjects.empty()) {
         removeControlledObject(**m_controlledObjects.begin());
     }
@@ -555,6 +604,16 @@ bool Client::isControlled(NetworkId const &id) const {
 //-----------------------------------------------------------------------
 
 void Client::onLoadPlayer(CreatureObject &newCharacter) {
+	ShipObject const * const pilotedShip = newCharacter.getPilotedShip();
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-load-player character=%s process=%u authoritative=%s inWorld=%s primary=%s controlledObjects=%u pilotedShip=%s skipLoadScreen=%s\n",
+		newCharacter.getNetworkId().getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		newCharacter.isAuthoritative() ? "yes" : "no",
+		newCharacter.isInWorld() ? "yes" : "no",
+		m_primaryControlledObject.getValueString().c_str(),
+		static_cast<unsigned int>(m_controlledObjects.size()),
+		pilotedShip ? pilotedShip->getNetworkId().getValueString().c_str() : "none",
+		m_isSkipLoadScreen ? "yes" : "no"));
     if (m_primaryControlledObject != NetworkId::cms_invalid) {
         DEBUG_WARNING(true, ("Already have a primary object!"));
         if (m_primaryControlledObject == newCharacter.getNetworkId()) {
@@ -1836,6 +1895,24 @@ void Client::selfDestruct(const bool immediate) {
     // @todo : this will eventually need to attach ai controllers to
     // link dead objects.
     std::vector < ServerObject * > controlledObjects = m_controlledObjects;
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-client-self-destruct character=%s process=%u immediate=%s controlledObjects=%u primary=%s\n",
+		m_characterObjectId.getValueString().c_str(),
+		GameServer::getInstance().getProcessId(),
+		immediate ? "yes" : "no",
+		static_cast<unsigned int>(controlledObjects.size()),
+		m_primaryControlledObject.getValueString().c_str()));
+	for (std::vector<ServerObject *>::const_iterator i = controlledObjects.begin(); i != controlledObjects.end(); ++i)
+	{
+		ServerObject const * const object = *i;
+		if (object)
+			REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-client-self-destruct-object character=%s process=%u object=%s template=%s authoritative=%s inWorld=%s\n",
+				m_characterObjectId.getValueString().c_str(),
+				GameServer::getInstance().getProcessId(),
+				object->getNetworkId().getValueString().c_str(),
+				object->getObjectTemplateName(),
+				object->isAuthoritative() ? "yes" : "no",
+				object->isInWorld() ? "yes" : "no"));
+	}
 
     // the controlled object list on the client is affected by clearClient, so work on a copy of the vector
     for (std::vector<ServerObject *>::iterator i = controlledObjects.begin(); i != controlledObjects.end(); ++i) {

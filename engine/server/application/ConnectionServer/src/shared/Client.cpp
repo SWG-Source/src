@@ -132,12 +132,24 @@ void Client::flushChatMessages()
 void Client::handleTransfer(const std::string & sceneName, GameConnection* conn)
 {
 	NOT_NULL(conn);
+	GameConnection * const previousConnection = getGameConnection();
+	REPORT_LOG(true, ("Atmospheric handoff diag: stage=connection-handle-transfer character=%s previousGameServer=%u newGameServer=%u sameConnection=%s skipLoadScreen=%s scene=%s\n",
+		getNetworkId().getValueString().c_str(),
+		previousConnection ? previousConnection->getGameServerId() : 0,
+		conn->getGameServerId(),
+		previousConnection == conn ? "yes" : "no",
+		getSkipLoadScreen() ? "yes" : "no",
+		sceneName.c_str()));
 	//Set the new scene name
 	setSceneName(sceneName);
 	
 	//If we are already connected to a game server drop them
 	if (getGameConnection() && getGameConnection() != conn)
 	{
+		REPORT_LOG(true, ("Atmospheric handoff diag: stage=connection-send-drop-old character=%s oldGameServer=%u newGameServer=%u\n",
+			getNetworkId().getValueString().c_str(),
+			getGameConnection()->getGameServerId(),
+			conn->getGameServerId()));
 		DropClient msg(getNetworkId());
 		getGameConnection()->send(msg, true);
 	}
