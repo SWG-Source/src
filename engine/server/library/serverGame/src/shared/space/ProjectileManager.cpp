@@ -49,9 +49,10 @@ namespace ProjectileManagerNamespace
 {
 
 	int const cs_ratTargetCondition = 0x20000000; // atmospheric_target_practice / TangibleObject client marker
+	int const cs_atmosphericHqTurret = 0x40000000; // atmospheric_base_turret.java
 	float const cs_ratAimTolerance = 1.0f;
 
-	bool findRatAssistPoint(Vector const & start, Vector const & path, Sphere const & target, Vector & point, float & time)
+	bool findGroundContact(Vector const & start, Vector const & path, Sphere const & target, float tolerance, Vector & point, float & time)
 	{
 		float const lengthSquared = path.magnitudeSquared();
 		if (lengthSquared <= 0.0f)
@@ -59,14 +60,14 @@ namespace ProjectileManagerNamespace
 		// Award at closest approach, not at the front edge of the expanded sphere.
 		// This lets an exact obstruction before the target depth win.
 		point = target.getCenter().findClosestPointOnLineSegment(start, start + path);
-		float const radius = target.getRadius() + cs_ratAimTolerance;
+		float const radius = target.getRadius() + tolerance;
 		if ((point - target.getCenter()).magnitudeSquared() > radius * radius)
 			return false;
 		time = clamp(0.0f, (point - start).dot(path) / lengthSquared, 1.0f);
 		return true;
 	}
 
-	bool ratShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, CreatureObject const & target, char const ** reason = nullptr)
+	bool groundShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, TangibleObject const & target, char const ** reason = nullptr)
 	{
 		TerrainObject const * const terrain = TerrainObject::getConstInstance();
 		if (!terrain)
@@ -273,30 +274,31 @@ namespace ProjectileManagerNamespace
 			char const * diagnosticObstruction = "none";
 			bool assisted = false;
 			CreatureObject * const rat = getSelectedPracticeRat();
-			if (rat && closestObject != rat)
+			TangibleObject * const groundTarget = rat ? rat : getSelectedHqTurret();
+			if (groundTarget && closestObject != groundTarget)
 			{
-				CollisionProperty const * const collision = rat->getCollisionProperty();
+				CollisionProperty const * const collision = groundTarget->getCollisionProperty();
 				if (collision)
 				{
 					Sphere const & localSphere = collision->getBoundingSphere_l();
-					Sphere const sphere(rat->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
+					Sphere const sphere(groundTarget->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
 					Vector point;
 					float time;
-					if (findRatAssistPoint(projectilePosition_w, projectilePath, sphere, point, time) &&
+					if (findGroundContact(projectilePosition_w, projectilePath, sphere, rat ? cs_ratAimTolerance : 0.f, point, time) &&
 						(!closestObject || time < smallestTime) &&
-						ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *rat, &diagnosticObstruction) &&
-						ratShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+						groundShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *groundTarget, &diagnosticObstruction) &&
+						groundShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *groundTarget, &diagnosticObstruction))
 					{
 						assisted = true;
-						closestObject = rat;
+						closestObject = groundTarget;
 						smallestTime = time;
-						collisionPosition_o = rat->rotateTranslate_w2o(point);
+						collisionPosition_o = groundTarget->rotateTranslate_w2o(point);
 					}
 				}
 			}
 			// Also enforce terrain obstruction for exact hits on the selected rat.
 			if (rat && closestObject == rat &&
-				!ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
+				!groundShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
 					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat, &diagnosticObstruction))
 			{
 				logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
@@ -354,7 +356,7 @@ namespace ProjectileManagerNamespace
 				hit ? hit->getNetworkId().getValueString().c_str() : "none",point.x,point.y,point.z,obstruction,terrainBlocked));
 		}
 
-		CreatureObject * getSelectedPracticeRat() const
+		TangibleObject * getSelectedGroundTarget() const
 		{
 			ShipObject const * const ship = m_owner.getPointer();
 			if (!ship || m_fromAutoTurret || ServerWorld::isSpaceScene() || !ship->isPlayerShip() ||
@@ -364,7 +366,26 @@ namespace ProjectileManagerNamespace
 				return nullptr;
 			Object * const object = NetworkIdManager::getObjectById(m_selectedRatId);
 			ServerObject * const serverObject = object ? object->asServerObject() : nullptr;
-			CreatureObject * const rat = serverObject ? serverObject->asCreatureObject() : nullptr;
+			return serverObject ? serverObject->asTangibleObject() : nullptr;
+		}
+
+		// Some installed turrets have a bounding sphere but no intersectable extent.
+		TangibleObject * getSelectedHqTurret() const
+		{
+			TangibleObject * const turret = getSelectedGroundTarget();
+			if (!turret || !turret->hasCondition(cs_atmosphericHqTurret) || !turret->isInWorld() ||
+				!turret->isInWorldCell() || turret->getKill() || turret->isInvulnerable() ||
+				m_owner->findPosition_w().magnitudeBetween(turret->findPosition_w()) > 500.f)
+				return nullptr;
+			CollisionProperty const * const collision = turret->getCollisionProperty();
+			return collision && !collision->getExtent_l() ? turret : nullptr;
+		}
+
+		CreatureObject * getSelectedPracticeRat() const
+		{
+			ShipObject const * const ship = m_owner.getPointer();
+			TangibleObject * const selected = getSelectedGroundTarget();
+			CreatureObject * const rat = selected ? selected->asCreatureObject() : nullptr;
 			if (!rat || !rat->isInWorld() || !rat->isInWorldCell() || rat->isPlayerControlled() ||
 				rat->isDead() || rat->isIncapacitated() || !rat->hasCondition(cs_ratTargetCondition) ||
 				rat->hasCondition(TangibleObject::C_invulnerable) || rat->getMasterId() != NetworkId::cms_invalid ||

@@ -658,6 +658,7 @@ private:
 	BitArray * const m_turretWeaponIndices;
 	float m_movementPercent;
 	float m_invulnerabilityTimer;
+	int m_lastAtmosphericProtectionSecond;
 	Timer * m_boosterAvailableTimer;
 	float m_fastestWeaponProjectileSpeed;
 	std::set<TriggerVolume *> m_triggerVolumeEntered;
