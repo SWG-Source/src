@@ -27,6 +27,8 @@
 #include "sharedCollision/CollisionWorld.h"
 #include "sharedCollision/Extent.h"
 #include "sharedCollision/SpatialDatabase.h"
+#include "sharedFoundation/ConfigFile.h"
+#include "sharedDebug/Report.h"
 #include "sharedGame/GameObjectTypes.h"
 #include "sharedGame/SharedObjectTemplate.h"
 #include "sharedGame/ShipChassisSlotType.h"
@@ -64,14 +66,20 @@ namespace ProjectileManagerNamespace
 		return true;
 	}
 
-	bool ratShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, CreatureObject const & target)
+	bool ratShotPathClear(Vector const & start, Vector const & end, ShipObject const & owner, CreatureObject const & target, char const ** reason = nullptr)
 	{
 		TerrainObject const * const terrain = TerrainObject::getConstInstance();
 		if (!terrain)
+		{
+			if (reason) *reason = "missing-terrain";
 			return false;
+		}
 		CollisionInfo terrainHit;
 		if (terrain->collide(start, end, terrainHit))
+		{
+			if (reason) *reason = "terrain";
 			return false;
+		}
 		ColliderList obstacles;
 		Capsule const path(Sphere(start, 0.01f), end - start);
 		CollisionWorld::getDatabase()->queryFor(static_cast<int>(SpatialDatabase::Q_Physicals), CellProperty::getWorldCellProperty(), true, path, obstacles);
@@ -83,7 +91,10 @@ namespace ProjectileManagerNamespace
 			BaseExtent const * const extent = (*i)->getExtent_l();
 			float time;
 			if (extent && extent->intersect(object.rotateTranslate_w2o(start), object.rotateTranslate_w2o(end), nullptr, &time))
+			{
+				if (reason) *reason = "physical-object";
 				return false;
+			}
 		}
 		return true;
 	}
@@ -97,6 +108,8 @@ namespace ProjectileManagerNamespace
 		// ----------------------------------------------------------------------
 
 		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
+			m_diagnostic(false),
+			m_diagnosticDepthReported(false),
 			m_owner(&owner),
 			m_selectedRatId(selectedRatId),
 			m_shotOrigin_w(position_w - direction_w * (speed * clamp(0.0f, startDeltaTime, 0.25f))),
@@ -112,6 +125,13 @@ namespace ProjectileManagerNamespace
 			m_fromAutoTurret(fromAutoTurret)
 		{
 
+			m_diagnostic = ConfigFile::getKeyBool("GameServer", "atmosphericRatDiagnostics", false) && getSelectedPracticeRat();
+			if (m_diagnostic)
+			{
+				REPORT_LOG(true, ("RAT_DIAG_SERVER_FIRE ship=%s target=%s weapon=%d origin=(%.3f,%.3f,%.3f) direction=(%.6f,%.6f,%.6f) latency=%.4f speed=%.3f beam=%d\n",
+					owner.getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),weaponIndex,
+					m_shotOrigin_w.x,m_shotOrigin_w.y,m_shotOrigin_w.z,direction_w.x,direction_w.y,direction_w.z,startDeltaTime,speed,isBeam));
+			}
 				if (isBeam)
 				{
 					//-- offset transform used for beam positioning
@@ -124,6 +144,8 @@ namespace ProjectileManagerNamespace
 		// ----------------------------------------------------------------------
 
 		Projectile(Projectile const &rhs) :
+			m_diagnostic(rhs.m_diagnostic),
+			m_diagnosticDepthReported(rhs.m_diagnosticDepthReported),
 			m_owner(rhs.m_owner),
 			m_selectedRatId(rhs.m_selectedRatId),
 			m_shotOrigin_w(rhs.m_shotOrigin_w),
@@ -143,6 +165,8 @@ namespace ProjectileManagerNamespace
 		//----------------------------------------------------------------------
 
 		Projectile() :
+			m_diagnostic(false),
+			m_diagnosticDepthReported(false),
 			m_owner(nullptr),
 			m_selectedRatId(NetworkId::cms_invalid),
 			m_shotOrigin_w(),
@@ -246,6 +270,8 @@ namespace ProjectileManagerNamespace
 				}
 			}
 
+			char const * diagnosticObstruction = "none";
+			bool assisted = false;
 			CreatureObject * const rat = getSelectedPracticeRat();
 			if (rat && closestObject != rat)
 			{
@@ -258,9 +284,10 @@ namespace ProjectileManagerNamespace
 					float time;
 					if (findRatAssistPoint(projectilePosition_w, projectilePath, sphere, point, time) &&
 						(!closestObject || time < smallestTime) &&
-						ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *rat) &&
-						ratShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *rat))
+						ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w, point, *m_owner.getPointer(), *rat, &diagnosticObstruction) &&
+						ratShotPathClear(point, sphere.getCenter(), *m_owner.getPointer(), *rat, &diagnosticObstruction))
 					{
+						assisted = true;
 						closestObject = rat;
 						smallestTime = time;
 						collisionPosition_o = rat->rotateTranslate_w2o(point);
@@ -270,11 +297,30 @@ namespace ProjectileManagerNamespace
 			// Also enforce terrain obstruction for exact hits on the selected rat.
 			if (rat && closestObject == rat &&
 				!ratShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
-					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat))
+					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+			{
+				logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				return false;
+			}
+			if (m_diagnostic && rat && !m_diagnosticDepthReported && rat->getCollisionProperty())
+			{
+				Sphere const & local = rat->getCollisionProperty()->getBoundingSphere_l();
+				Vector const center = rat->rotateTranslate_o2w(local.getCenter());
+				Vector const closest = center.findClosestPointOnLineSegment(projectilePosition_w, projectilePosition_w + projectilePath);
+				if (closestObject || (projectilePosition_w + projectilePath - center).dot(projectilePath) >= 0.f)
+				{
+					m_diagnosticDepthReported = true;
+					REPORT_LOG(true, ("RAT_DIAG_SERVER_DEPTH ship=%s target=%s weapon=%d center=(%.3f,%.3f,%.3f) radius=%.3f segmentDistance=%.3f assist=%d obstruction=%s\n",
+						m_owner->getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),m_weaponIndex,
+						center.x,center.y,center.z,local.getRadius(),(closest-center).magnitude(),assisted,diagnosticObstruction));
+					logDiagnostic("at-target-depth", closestObject, closest, diagnosticObstruction);
+				}
+			}
+
 
 			if (closestObject)
 			{
+				logDiagnostic(assisted ? "assisted-hit" : "exact-hit", closestObject, closestObject->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				ServerObject * const so = closestObject->asServerObject();
 				if (so)
 					trigger(*so, collisionPosition_o);
@@ -289,10 +335,24 @@ namespace ProjectileManagerNamespace
 				m_duration -= elapsedTime;
 			}
 
+			if (m_duration <= 0.f || isBeam)
+				logDiagnostic("no-object-hit", nullptr, projectilePosition_w + projectilePath, diagnosticObstruction);
 			return m_duration > 0.0f;
 		}
 
 		// ----------------------------------------------------------------------
+
+		void logDiagnostic(char const * phase, Object const * hit, Vector const & point, char const * obstruction) const
+		{
+			if (!m_diagnostic) return;
+			// Terrain is observed separately; this probe does not alter collision behavior.
+			CollisionInfo terrainHit;
+			TerrainObject const * terrain = TerrainObject::getConstInstance();
+			bool const terrainBlocked = terrain && terrain->collide(m_shotOrigin_w, point, terrainHit);
+			REPORT_LOG(true, ("RAT_DIAG_SERVER_RESULT phase=%s ship=%s target=%s weapon=%d hit=%s point=(%.3f,%.3f,%.3f) obstruction=%s terrainToPoint=%d\n",
+				phase,m_owner->getNetworkId().getValueString().c_str(),m_selectedRatId.getValueString().c_str(),m_weaponIndex,
+				hit ? hit->getNetworkId().getValueString().c_str() : "none",point.x,point.y,point.z,obstruction,terrainBlocked));
+		}
 
 		CreatureObject * getSelectedPracticeRat() const
 		{
@@ -423,6 +483,8 @@ namespace ProjectileManagerNamespace
 
 	private:
 
+		bool m_diagnostic;
+		bool m_diagnosticDepthReported;
 		Watcher<ShipObject> m_owner;
 		NetworkId m_selectedRatId;
 		Vector m_shotOrigin_w;
