@@ -367,6 +367,7 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_turretWeaponIndices(new BitArray),
 	m_movementPercent(1.0f),
 	m_invulnerabilityTimer(0.f),
+	m_lastAtmosphericProtectionSecond(-1),
 	m_boosterAvailableTimer(new Timer(0.0f)),
 	m_fastestWeaponProjectileSpeed(0.0f),
 	m_triggerVolumeEntered(),
@@ -813,7 +814,7 @@ void ShipObject::onLoadingScreenComplete()
 {
 	TangibleObject::onLoadingScreenComplete();
 
-	if (isInvulnerable())
+	if (isInvulnerable() && (ServerWorld::isSpaceScene() || !getObjVars().hasItem("atmosphericFlight.active")))
 		setInvulnerabilityTimer(ConfigServerGame::getShipLoadInvulnerableTimeWithClient());
 }
 
@@ -994,6 +995,30 @@ float ShipObject::alter(float const elapsedTime)
 	{
 		PvpUpdateObserver o(this, Archive::ADOO_generic);
 		m_invulnerabilityTimer = std::max(0.f, m_invulnerabilityTimer-elapsedTime);
+		if (isPlayerShip() && !ServerWorld::isSpaceScene() && getObjVars().hasItem("atmosphericFlight.active"))
+		{
+			CreatureObject const * const pilot = getPilot();
+			Client const * const client = pilot ? pilot->getClient() : nullptr;
+			if (client && client->isControlled(getNetworkId()))
+			{
+				// Same-scene launches can establish control without a loading-screen callback.
+				float const limit = std::max(0.f, ConfigServerGame::getShipLoadInvulnerableTimeWithClient());
+				m_invulnerabilityTimer = std::min(m_invulnerabilityTimer, limit);
+				int const seconds = static_cast<int>(ceil(m_invulnerabilityTimer));
+				if (seconds != m_lastAtmosphericProtectionSecond)
+				{
+					if (seconds == 0)
+						Chat::sendSystemMessage(*pilot, Unicode::narrowToWide("Launch protection ended."), Unicode::emptyString);
+					else if (m_lastAtmosphericProtectionSecond < 0 || seconds % 5 == 0 || seconds <= 3)
+					{
+						char message[96];
+						snprintf(message, sizeof(message), "Launch protection ends in %d s. Firing is disabled.", seconds);
+						Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(message), Unicode::emptyString);
+					}
+					m_lastAtmosphericProtectionSecond = seconds;
+				}
+			}
+		}
 	}
 
 	//----------------------------------------------------------------------
@@ -2658,6 +2683,7 @@ void ShipObject::setInvulnerabilityTimer(float duration)
 	DEBUG_REPORT_LOG(true, ("Setting ship invulnerability timer for %s to %g\n", getDebugInformation().c_str(), duration));
 	PvpUpdateObserver o(this, Archive::ADOO_generic);
 	m_invulnerabilityTimer = duration;
+	m_lastAtmosphericProtectionSecond = -1;
 }
 
 // ----------------------------------------------------------------------
