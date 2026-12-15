@@ -108,9 +108,10 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
+		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId, uint32 syncStampLong) :
 			m_diagnostic(false),
 			m_patrolTrace(false),
+			m_syncStampLong(syncStampLong),
 			m_diagnosticDepthReported(false),
 			m_owner(&owner),
 			m_selectedRatId(selectedRatId),
@@ -138,10 +139,14 @@ namespace ProjectileManagerNamespace
 				{
 					++samples;
 					TangibleObject const * const target = getSelectedGroundTarget();
-					REPORT_LOG(true, ("PATROL_FIRE ship=%s target=%s weapon=%d shipSpeed=%.1f range=%.1f marked=%d fallback=%d\n",
-						owner.getNetworkId().getValueString().c_str(), selectedRatId.getValueString().c_str(), weaponIndex,
+					Vector const root = target ? target->findPosition_w() : Vector::zero;
+					Vector const origin = position_w - direction_w * (speed * startDeltaTime);
+					REPORT_LOG(true, ("PATROL_FIRE stamp=%u ship=%s target=%s weapon=%d shipSpeed=%.1f range=%.1f marked=%d fallback=%d latency=%.4f "
+						"origin=%.3f,%.3f,%.3f direction=%.6f,%.6f,%.6f root=%.3f,%.3f,%.3f start=%.3f,%.3f,%.3f\n",
+						m_syncStampLong, owner.getNetworkId().getValueString().c_str(), selectedRatId.getValueString().c_str(), weaponIndex,
 						owner.getCurrentSpeed(), speed * duration, target && target->hasCondition(cs_atmosphericHqTurret),
-						getSelectedAtmosphericDefense() != nullptr));
+						getSelectedAtmosphericDefense() != nullptr, startDeltaTime, origin.x, origin.y, origin.z, direction_w.x, direction_w.y,
+						direction_w.z, root.x, root.y, root.z, m_shotOrigin_w.x, m_shotOrigin_w.y, m_shotOrigin_w.z));
 				}
 			}
 			if (m_diagnostic)
@@ -164,6 +169,7 @@ namespace ProjectileManagerNamespace
 		Projectile(Projectile const &rhs) :
 			m_diagnostic(rhs.m_diagnostic),
 			m_patrolTrace(rhs.m_patrolTrace),
+			m_syncStampLong(rhs.m_syncStampLong),
 			m_diagnosticDepthReported(rhs.m_diagnosticDepthReported),
 			m_owner(rhs.m_owner),
 			m_selectedRatId(rhs.m_selectedRatId),
@@ -186,6 +192,7 @@ namespace ProjectileManagerNamespace
 		Projectile() :
 			m_diagnostic(false),
 			m_patrolTrace(false),
+			m_syncStampLong(0),
 			m_diagnosticDepthReported(false),
 			m_owner(nullptr),
 			m_selectedRatId(NetworkId::cms_invalid),
@@ -324,8 +331,12 @@ namespace ProjectileManagerNamespace
 					{
 						m_diagnosticDepthReported = true;
 						Vector const nearest = sphere.getCenter().findClosestPointOnLineSegment(projectilePosition_w, projectilePosition_w + projectilePath);
-						REPORT_LOG(true, ("PATROL_DEPTH target=%s offset=%.2f radius=%.2f assisted=%d obstruction=%s\n",
-							m_selectedRatId.getValueString().c_str(), (nearest - sphere.getCenter()).magnitude(), radius, assisted, diagnosticObstruction));
+						Vector const root = groundTarget->findPosition_w();
+						Vector const body = sphere.getCenter();
+						REPORT_LOG(true, ("PATROL_DEPTH stamp=%u target=%s weapon=%d offset=%.2f radius=%.2f assisted=%d obstruction=%s "
+							"root=%.3f,%.3f,%.3f center=%.3f,%.3f,%.3f nearest=%.3f,%.3f,%.3f\n",
+							m_syncStampLong, m_selectedRatId.getValueString().c_str(), m_weaponIndex, (nearest - body).magnitude(), radius,
+							assisted, diagnosticObstruction, root.x, root.y, root.z, body.x, body.y, body.z, nearest.x, nearest.y, nearest.z));
 					}
 				}
 			}
@@ -380,8 +391,8 @@ namespace ProjectileManagerNamespace
 		void logDiagnostic(char const * phase, Object const * hit, Vector const & point, char const * obstruction) const
 		{
 			if (m_patrolTrace)
-				REPORT_LOG(true, ("PATROL_RESULT phase=%s ship=%s target=%s weapon=%d contact=%s obstruction=%s\n",
-					phase, m_owner->getNetworkId().getValueString().c_str(), m_selectedRatId.getValueString().c_str(),
+				REPORT_LOG(true, ("PATROL_RESULT stamp=%u phase=%s ship=%s target=%s weapon=%d contact=%s obstruction=%s\n",
+					m_syncStampLong, phase, m_owner->getNetworkId().getValueString().c_str(), m_selectedRatId.getValueString().c_str(),
 					m_weaponIndex, hit ? hit->getNetworkId().getValueString().c_str() : "none", obstruction));
 			if (!m_diagnostic) return;
 			// Terrain is observed separately; this probe does not alter collision behavior.
@@ -553,6 +564,7 @@ namespace ProjectileManagerNamespace
 
 		bool m_diagnostic;
 		bool m_patrolTrace;
+		uint32 m_syncStampLong;
 		bool m_diagnosticDepthReported;
 		Watcher<ShipObject> m_owner;
 		NetworkId m_selectedRatId;
@@ -687,14 +699,14 @@ using namespace ProjectileManagerNamespace;
 
 // ======================================================================
 
-void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret)
+void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret, uint32 syncStampLong)
 {
 	bool const isBeam = owner.isBeamWeapon(weaponIndex);
 
 	ServerObject const * const character = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
 	CreatureObject const * const gunner = character ? character->asCreatureObject() : nullptr;
 	NetworkId const selectedRatId = gunner && !fromAutoTurret && !ServerWorld::isSpaceScene() ? gunner->getLookAtTarget() : NetworkId::cms_invalid;
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId);
+	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId, syncStampLong);
 
 	if (isBeam)
 	{
