@@ -110,6 +110,7 @@ namespace ProjectileManagerNamespace
 
 		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
 			m_diagnostic(false),
+			m_patrolTrace(false),
 			m_diagnosticDepthReported(false),
 			m_owner(&owner),
 			m_selectedRatId(selectedRatId),
@@ -127,6 +128,22 @@ namespace ProjectileManagerNamespace
 		{
 
 			m_diagnostic = ConfigFile::getKeyBool("GameServer", "atmosphericRatDiagnostics", false) && getSelectedPracticeRat();
+			if (!fromAutoTurret && !ServerWorld::isSpaceScene() && owner.isPlayerShip() &&
+				ConfigFile::getKeyBool("GameServer", "atmosphericPatrolDiagnostics", false) &&
+				owner.getObjVars().hasItem("atmosphericFlight.active"))
+			{
+				static unsigned samples = 0;
+				m_patrolTrace = samples < 400;
+				if (m_patrolTrace)
+				{
+					++samples;
+					TangibleObject const * const target = getSelectedGroundTarget();
+					REPORT_LOG(true, ("PATROL_FIRE ship=%s target=%s weapon=%d shipSpeed=%.1f range=%.1f marked=%d fallback=%d\n",
+						owner.getNetworkId().getValueString().c_str(), selectedRatId.getValueString().c_str(), weaponIndex,
+						owner.getCurrentSpeed(), speed * duration, target && target->hasCondition(cs_atmosphericHqTurret),
+						getSelectedAtmosphericDefense() != nullptr));
+				}
+			}
 			if (m_diagnostic)
 			{
 				REPORT_LOG(true, ("RAT_DIAG_SERVER_FIRE ship=%s target=%s weapon=%d origin=(%.3f,%.3f,%.3f) direction=(%.6f,%.6f,%.6f) latency=%.4f speed=%.3f beam=%d\n",
@@ -146,6 +163,7 @@ namespace ProjectileManagerNamespace
 
 		Projectile(Projectile const &rhs) :
 			m_diagnostic(rhs.m_diagnostic),
+			m_patrolTrace(rhs.m_patrolTrace),
 			m_diagnosticDepthReported(rhs.m_diagnosticDepthReported),
 			m_owner(rhs.m_owner),
 			m_selectedRatId(rhs.m_selectedRatId),
@@ -167,6 +185,7 @@ namespace ProjectileManagerNamespace
 
 		Projectile() :
 			m_diagnostic(false),
+			m_patrolTrace(false),
 			m_diagnosticDepthReported(false),
 			m_owner(nullptr),
 			m_selectedRatId(NetworkId::cms_invalid),
@@ -300,6 +319,14 @@ namespace ProjectileManagerNamespace
 						smallestTime = time;
 						collisionPosition_o = groundTarget->rotateTranslate_w2o(point);
 					}
+					if (m_patrolTrace && !rat && !m_diagnosticDepthReported &&
+						(closestObject || (projectilePosition_w + projectilePath - sphere.getCenter()).dot(projectilePath) >= 0.f))
+					{
+						m_diagnosticDepthReported = true;
+						Vector const nearest = sphere.getCenter().findClosestPointOnLineSegment(projectilePosition_w, projectilePosition_w + projectilePath);
+						REPORT_LOG(true, ("PATROL_DEPTH target=%s offset=%.2f radius=%.2f assisted=%d obstruction=%s\n",
+							m_selectedRatId.getValueString().c_str(), (nearest - sphere.getCenter()).magnitude(), radius, assisted, diagnosticObstruction));
+					}
 				}
 			}
 			// Enforce terrain obstruction for exact hits on selected creatures too.
@@ -307,8 +334,7 @@ namespace ProjectileManagerNamespace
 				!groundShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
 					groundTarget->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *groundTarget, &diagnosticObstruction))
 			{
-				if (rat)
-					logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
+				logDiagnostic(rat ? "blocked-rat-hit" : "blocked-patrol-hit", closestObject, groundTarget->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				return false;
 			}
 			if (m_diagnostic && rat && !m_diagnosticDepthReported && rat->getCollisionProperty())
@@ -353,6 +379,10 @@ namespace ProjectileManagerNamespace
 
 		void logDiagnostic(char const * phase, Object const * hit, Vector const & point, char const * obstruction) const
 		{
+			if (m_patrolTrace)
+				REPORT_LOG(true, ("PATROL_RESULT phase=%s ship=%s target=%s weapon=%d contact=%s obstruction=%s\n",
+					phase, m_owner->getNetworkId().getValueString().c_str(), m_selectedRatId.getValueString().c_str(),
+					m_weaponIndex, hit ? hit->getNetworkId().getValueString().c_str() : "none", obstruction));
 			if (!m_diagnostic) return;
 			// Terrain is observed separately; this probe does not alter collision behavior.
 			CollisionInfo terrainHit;
@@ -522,6 +552,7 @@ namespace ProjectileManagerNamespace
 	private:
 
 		bool m_diagnostic;
+		bool m_patrolTrace;
 		bool m_diagnosticDepthReported;
 		Watcher<ShipObject> m_owner;
 		NetworkId m_selectedRatId;
