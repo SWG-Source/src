@@ -3456,6 +3456,13 @@ void ServerObject::sendToClientsInUpdateRange(const GameNetworkMessage & message
 		}
 	}
 
+	// Visibility for an invasion patrol extends beyond the normal movement
+	// tiers. Keep its world transforms current for existing airborne observers.
+	static uint32_t const transformCrc = MessageDispatch::MessageBase::makeMessageTypeFromString("UpdateTransformMessage");
+	bool const patrolTransform = !reliable && !clients.empty() && message.getType() == transformCrc &&
+		!ServerWorld::isSpaceScene() && getParentCell() == CellProperty::getWorldCellProperty() &&
+		asCreatureObject() && (getObjVars().hasItem("atmosphericPatrol.soldier") || getObjVars().hasItem("atmosphericPatrol.walker"));
+
 	for (i = clients.begin(); i != clients.end(); ++i)
 	{
 		// build connection list
@@ -3479,9 +3486,11 @@ void ServerObject::sendToClientsInUpdateRange(const GameNetworkMessage & message
 					|| (obj->getPosition_w().magnitudeBetweenSquared(getPosition_w()) > minDistanceSquared)
 					|| (!CellProperty::areAdjacent(getParentCell(), obj->getParentCell())))
 				{
-					// Throw out this un-reliable packet due to distance
-
-					continue;
+					ShipObject const * const ship = patrolTransform ? ShipObject::getContainingShipObject(obj) : nullptr;
+					if (!ship || !ship->isPlayerShip() || !ship->isInWorld() ||
+						!ship->getObjVars().hasItem("atmosphericFlight.active") ||
+						ship->getPosition_w().magnitudeBetweenSquared(getPosition_w()) > 512.f * 512.f)
+						continue;
 				}
 			}
 		}
