@@ -274,14 +274,19 @@ namespace ProjectileManagerNamespace
 			char const * diagnosticObstruction = "none";
 			bool assisted = false;
 			CreatureObject * const rat = getSelectedPracticeRat();
-			TangibleObject * const groundTarget = rat ? rat : getSelectedHqTurret();
+			TangibleObject * const groundTarget = rat ? rat : getSelectedAtmosphericDefense();
 			if (groundTarget && closestObject != groundTarget)
 			{
 				CollisionProperty const * const collision = groundTarget->getCollisionProperty();
 				if (collision)
 				{
 					Sphere const & localSphere = collision->getBoundingSphere_l();
-					Sphere const sphere(groundTarget->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
+					// The GCW AT-XT's visible body is centered about four metres above its origin.
+					// Use a single inscribed body volume, never the unloaded appearance's 10 m cube.
+					bool const atxt = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.atxt");
+					Vector const center = atxt ? Vector(0.f, 4.08f, -0.15f) : localSphere.getCenter();
+					float const radius = atxt ? 2.95f : localSphere.getRadius();
+					Sphere const sphere(groundTarget->rotateTranslate_o2w(center), radius);
 					Vector point;
 					float time;
 					if (findGroundContact(projectilePosition_w, projectilePath, sphere, rat ? cs_ratAimTolerance : 0.f, point, time) &&
@@ -296,12 +301,13 @@ namespace ProjectileManagerNamespace
 					}
 				}
 			}
-			// Also enforce terrain obstruction for exact hits on the selected rat.
-			if (rat && closestObject == rat &&
+			// Enforce terrain obstruction for exact hits on selected creatures too.
+			if (groundTarget && groundTarget->asCreatureObject() && closestObject == groundTarget &&
 				!groundShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
-					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+					groundTarget->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *groundTarget, &diagnosticObstruction))
 			{
-				logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
+				if (rat)
+					logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				return false;
 			}
 			if (m_diagnostic && rat && !m_diagnosticDepthReported && rat->getCollisionProperty())
@@ -370,7 +376,7 @@ namespace ProjectileManagerNamespace
 		}
 
 		// Some installed turrets have a bounding sphere but no intersectable extent.
-		TangibleObject * getSelectedHqTurret() const
+		TangibleObject * getSelectedAtmosphericDefense() const
 		{
 			TangibleObject * const turret = getSelectedGroundTarget();
 			if (!turret || !turret->hasCondition(cs_atmosphericHqTurret) || !turret->isInWorld() ||
@@ -378,6 +384,15 @@ namespace ProjectileManagerNamespace
 				m_owner->findPosition_w().magnitudeBetween(turret->findPosition_w()) > 500.f)
 				return nullptr;
 			CollisionProperty const * const collision = turret->getCollisionProperty();
+			if (CreatureObject const * const patrol = turret->asCreatureObject())
+			{
+				// Ordinary NPCs, mounts and players must never inherit the installation fallback.
+				if (!patrol->getObjVars().hasItem("atmosphericPatrol.walker") || patrol->isPlayerControlled() ||
+					patrol->isDead() || patrol->isIncapacitated() || patrol->getMasterId() != NetworkId::cms_invalid ||
+					PvpInternal::isPet(*patrol))
+					return nullptr;
+				return collision ? turret : nullptr;
+			}
 			return collision && !collision->getExtent_l() ? turret : nullptr;
 		}
 
