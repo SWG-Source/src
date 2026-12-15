@@ -284,8 +284,9 @@ namespace ProjectileManagerNamespace
 					// The GCW AT-XT's visible body is centered about four metres above its origin.
 					// Use a single inscribed body volume, never the unloaded appearance's 10 m cube.
 					bool const atxt = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.atxt");
-					Vector const center = atxt ? Vector(0.f, 4.08f, -0.15f) : localSphere.getCenter();
-					float const radius = atxt ? 2.95f : localSphere.getRadius();
+					bool const soldier = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.soldier");
+					Vector const center = atxt ? Vector(0.f, 4.08f, -0.15f) : soldier ? Vector(0.f, 1.f, 0.f) : localSphere.getCenter();
+					float const radius = atxt ? 2.95f : soldier ? 1.f : localSphere.getRadius();
 					Sphere const sphere(groundTarget->rotateTranslate_o2w(center), radius);
 					Vector point;
 					float time;
@@ -387,7 +388,8 @@ namespace ProjectileManagerNamespace
 			if (CreatureObject const * const patrol = turret->asCreatureObject())
 			{
 				// Ordinary NPCs, mounts and players must never inherit the installation fallback.
-				if (!patrol->getObjVars().hasItem("atmosphericPatrol.walker") || patrol->isPlayerControlled() ||
+				if ((!patrol->getObjVars().hasItem("atmosphericPatrol.walker") &&
+					!patrol->getObjVars().hasItem("atmosphericPatrol.soldier")) || patrol->isPlayerControlled() ||
 					patrol->isDead() || patrol->isIncapacitated() || patrol->getMasterId() != NetworkId::cms_invalid ||
 					PvpInternal::isPet(*patrol))
 					return nullptr;
