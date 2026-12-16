@@ -311,7 +311,13 @@ namespace ProjectileManagerNamespace
 					// Use a single inscribed body volume, never the unloaded appearance's 10 m cube.
 					bool const atxt = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.atxt");
 					bool const soldier = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.soldier");
-					Vector const center = atxt ? Vector(0.f, 4.08f, -0.15f) : soldier ? Vector(0.f, 1.f, 0.f) : localSphere.getCenter();
+					Vector center = atxt ? Vector(0.f, 4.08f, -0.15f) : soldier ? Vector(0.f, 1.f, 0.f) : localSphere.getCenter();
+					// Some invasion turrets include the buried foundation in their sphere.
+					// Test visibility to the muzzle height, retaining terrain and cover checks.
+					GameScriptObject const * const scripts = groundTarget->getScriptObject();
+					if (!rat && center.y <= 0.f && scripts && scripts->hasScript("systems.gcw.gcw_turret") &&
+						!scripts->hasScript("faction_perk.hq.defense_object"))
+						center.y = 2.5f;
 					float const radius = atxt ? 2.95f : soldier ? 1.f : localSphere.getRadius();
 					Sphere const sphere(groundTarget->rotateTranslate_o2w(center), radius);
 					Vector point;
