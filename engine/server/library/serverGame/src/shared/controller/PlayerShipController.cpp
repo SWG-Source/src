@@ -37,6 +37,8 @@
 #include "sharedNetworkMessages/MessageQueueSpaceMiningSellResource.h"
 #include "sharedNetworkMessages/MessageQueueTeleportAck.h"
 #include "sharedNetworkMessages/ShipUpdateTransformCollisionMessage.h"
+#include "sharedNetworkMessages/MessageQueueUpdateShipOnCollision.h"
+#include "sharedCollision/CollisionProperty.h"
 #include "sharedNetworkMessages/ShipUpdateTransformMessage.h"
 #include "sharedObject/AlterResult.h"
 #include "sharedObject/NetworkIdManager.h"
@@ -57,28 +59,46 @@ namespace PlayerShipControllerNamespace
 	float const s_targetedByAiExpireTime = 20.0f;
 
 	// Match atmospheric_flight.isBattlefieldLocation, including legacy typed regions.
-	bool battlefieldOverflightCorrection(Vector & position)
+	bool overflightCorrection(ShipObject const & ship, Vector & position, bool & restuss)
 	{
 		static Unicode::String const prefix = Unicode::narrowToWide("pvp_battlefield_");
 		RegionMaster::RegionVector areas;
 		RegionMaster::getRegionsAtPoint(ServerWorld::getSceneId(), position.x, position.z, areas);
+		static Unicode::String const restussName = Unicode::narrowToWide("restuss_event_pvp_region");
+		float floorHeight = 0.f;
 		for (Region const * area : areas)
 		{
-			if (!area || (area->getPvp() != RegionNamespace::RP_pvpBattlefield &&
-				area->getPvp() != RegionNamespace::RP_pveBattlefield &&
-				area->getName().compare(0, prefix.size(), prefix) != 0))
+			if (!area)
 				continue;
-
-			TerrainObject const * const terrain = TerrainObject::getConstInstance();
-			float height = 0.f;
-			if (!terrain || !terrain->getHeight(position, height) || position.y >= height + 500.f)
-				return false;
-
-			// Give the pilot some clearance to level off instead of snapping on every frame.
-			position.y = height + 525.f;
-			return true;
+			if (area->getPvp() == RegionNamespace::RP_pvpBattlefield ||
+				area->getPvp() == RegionNamespace::RP_pveBattlefield ||
+				area->getName().compare(0, prefix.size(), prefix) == 0)
+			{
+				restuss = false;
+				floorHeight = 500.f;
+				break;
+			}
+			if (area->getName() == restussName && ServerWorld::getSceneId() == "rori")
+			{
+				uint32 const faction = ship.getSpaceFaction();
+				if (ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
+					(faction == 370444368u || faction == static_cast<uint32>(-615855020)))
+					continue;
+				restuss = true;
+				CollisionProperty const * const collision = ship.getCollisionProperty();
+				floorHeight = collision ? std::max(25.f, 2.f * collision->getBoundingSphere_l().getRadius()) : 25.f;
+			}
 		}
-		return false;
+		if (floorHeight == 0.f)
+			return false;
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		float height = 0.f;
+		if (!terrain || !terrain->getHeight(position, height) || position.y >= height + floorHeight)
+			return false;
+
+		// Give the pilot some clearance to level off instead of snapping on every frame.
+		position.y = height + floorHeight + 25.f;
+		return true;
 	}
 
 	int syncStampLongDeltaTime(uint32 stamp1, uint32 stamp2)
@@ -450,7 +470,8 @@ float PlayerShipController::realAlter(float const elapsedTime)
 		{
 			Transform corrected = m_shipDynamicsModel->getTransform();
 			Vector position = corrected.getPosition_p();
-			if (battlefieldOverflightCorrection(position))
+			bool restuss = false;
+			if (overflightCorrection(*owner, position, restuss))
 			{
 				corrected.setPosition_p(position);
 				m_shipDynamicsModel->makeStationary();
@@ -458,7 +479,12 @@ float PlayerShipController::realAlter(float const elapsedTime)
 				teleport(corrected, nullptr);
 				CreatureObject const * const pilot = owner->getPilot();
 				if (pilot)
-					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide("Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Register a factional PvP ship outside the region before flying low." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+				if (restuss && ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled())
+				{
+					MessageQueueUpdateShipOnCollision const impact(Vector::zero, Vector::zero, 1.f);
+					ShipController::handleMessage(CM_updateShipOnCollision, 0.f, &impact, 0);
+				}
 			}
 		}
 
