@@ -78,20 +78,33 @@ namespace PlayerShipControllerNamespace
 				floorHeight = 500.f;
 				break;
 			}
-			if (area->getName() == restussName && ServerWorld::getSceneId() == "rori")
-			{
-				uint32 const faction = ship.getSpaceFaction();
-				CreatureObject const * const pilot = ship.getPilot();
-				if (pilot && pilot->getPvpType() == PvpType_Declared && pilot->getPvpFaction() == faction &&
-					ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
-					(faction == 370444368u || faction == static_cast<uint32>(-615855020)))
-					continue;
-				restuss = true;
-				CollisionProperty const * const collision = ship.getCollisionProperty();
-				// Keep a margin over the 500 m ship-to-ground range, retaining the size rule.
-				float const minimumAltitude = 550.f;
-				floorHeight = collision ? std::max(minimumAltitude, 2.f * collision->getBoundingSphere_l().getRadius()) : minimumAltitude;
-			}
+		}
+
+		// Only the flight floor extends beyond the active 400 m ground PvP region.
+		// Look up its current center even when the ship is outside the region itself.
+		if (floorHeight == 0.f && ServerWorld::getSceneId() == "rori")
+		{
+			Region const * const region = RegionMaster::getRegionByName(ServerWorld::getSceneId(), restussName);
+			if (!region)
+				return false;
+			Vector const center = region->getCenter();
+			float const dx = position.x - center.x;
+			float const dz = position.z - center.z;
+			float const flightRadius = 700.f;
+			if (dx * dx + dz * dz > flightRadius * flightRadius)
+				return false;
+
+			uint32 const faction = ship.getSpaceFaction();
+			CreatureObject const * const pilot = ship.getPilot();
+			if (pilot && pilot->getPvpType() == PvpType_Declared && pilot->getPvpFaction() == faction &&
+				ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
+				(faction == 370444368u || faction == static_cast<uint32>(-615855020)))
+				return false;
+			restuss = true;
+			// Keep a margin over the 500 m ship-to-ground range, retaining the size rule.
+			float const minimumAltitude = 550.f;
+			CollisionProperty const * const collision = ship.getCollisionProperty();
+			floorHeight = collision ? std::max(minimumAltitude, 2.f * collision->getBoundingSphere_l().getRadius()) : minimumAltitude;
 		}
 		if (floorHeight == 0.f)
 			return false;
@@ -483,7 +496,7 @@ float PlayerShipController::realAlter(float const elapsedTime)
 				teleport(corrected, nullptr);
 				CreatureObject const * const pilot = owner->getPilot();
 				if (pilot)
-					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Stay at least 550 m above terrain. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace (700 m radius). Stay at least 550 m above terrain. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
 				if (restuss && ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled())
 				{
 					MessageQueueUpdateShipOnCollision const impact(Vector::zero, Vector::zero, 1.f);
