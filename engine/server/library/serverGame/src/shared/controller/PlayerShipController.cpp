@@ -11,7 +11,12 @@
 #include "serverGame/PlayerShipController.h"
 
 #include "serverGame/AiShipBehaviorDock.h"
+#include "serverGame/Chat.h"
 #include "serverGame/ConfigServerGame.h"
+#include "serverGame/Region.h"
+#include "serverGame/RegionMaster.h"
+#include "serverGame/ServerWorld.h"
+#include "sharedTerrain/TerrainObject.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/PlayerShipTurretTargetingSystem.h"
 #include "serverGame/ServerShipObjectInterface.h"
@@ -50,6 +55,31 @@ namespace PlayerShipControllerNamespace
 	void remove();
 
 	float const s_targetedByAiExpireTime = 20.0f;
+
+	// Match atmospheric_flight.isBattlefieldLocation, including legacy typed regions.
+	bool battlefieldOverflightCorrection(Vector & position)
+	{
+		static Unicode::String const prefix = Unicode::narrowToWide("pvp_battlefield_");
+		RegionMaster::RegionVector areas;
+		RegionMaster::getRegionsAtPoint(ServerWorld::getSceneId(), position.x, position.z, areas);
+		for (Region const * area : areas)
+		{
+			if (!area || (area->getPvp() != RegionNamespace::RP_pvpBattlefield &&
+				area->getPvp() != RegionNamespace::RP_pveBattlefield &&
+				area->getName().compare(0, prefix.size(), prefix) != 0))
+				continue;
+
+			TerrainObject const * const terrain = TerrainObject::getConstInstance();
+			float height = 0.f;
+			if (!terrain || !terrain->getHeight(position, height) || position.y >= height + 500.f)
+				return false;
+
+			// Give the pilot some clearance to level off instead of snapping on every frame.
+			position.y = height + 525.f;
+			return true;
+		}
+		return false;
+	}
 
 	int syncStampLongDeltaTime(uint32 stamp1, uint32 stamp2)
 	{
@@ -413,6 +443,24 @@ float PlayerShipController::realAlter(float const elapsedTime)
 		//-- Update flight model
 		ServerShipObjectInterface const serverShipObjectInterface(owner);
 		m_shipDynamicsModel->model(elapsedTime, m_yawPosition, m_pitchPosition, m_rollPosition, m_throttlePosition, serverShipObjectInterface);
+
+		// Correct the final model position, including extrapolation between pilot updates.
+		if (getAuthoritative() && !ServerWorld::isSpaceScene() && owner->isPlayerShip() &&
+			owner->getObjVars().hasItem("atmosphericFlight.active") && !isTeleporting())
+		{
+			Transform corrected = m_shipDynamicsModel->getTransform();
+			Vector position = corrected.getPosition_p();
+			if (battlefieldOverflightCorrection(position))
+			{
+				corrected.setPosition_p(position);
+				m_shipDynamicsModel->makeStationary();
+				m_throttlePosition = 0.f;
+				teleport(corrected, nullptr);
+				CreatureObject const * const pilot = owner->getPilot();
+				if (pilot)
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide("Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+			}
+		}
 
 		//-- Update the server position based on the model
 		owner->setTransform_o2p(m_shipDynamicsModel->getTransform());
