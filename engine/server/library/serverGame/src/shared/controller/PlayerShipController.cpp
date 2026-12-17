@@ -88,7 +88,9 @@ namespace PlayerShipControllerNamespace
 					continue;
 				restuss = true;
 				CollisionProperty const * const collision = ship.getCollisionProperty();
-				floorHeight = collision ? std::max(25.f, 2.f * collision->getBoundingSphere_l().getRadius()) : 25.f;
+				// Keep a margin over the 500 m ship-to-ground range, retaining the size rule.
+				float const minimumAltitude = 550.f;
+				floorHeight = collision ? std::max(minimumAltitude, 2.f * collision->getBoundingSphere_l().getRadius()) : minimumAltitude;
 			}
 		}
 		if (floorHeight == 0.f)
@@ -481,7 +483,7 @@ float PlayerShipController::realAlter(float const elapsedTime)
 				teleport(corrected, nullptr);
 				CreatureObject const * const pilot = owner->getPilot();
 				if (pilot)
-					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Stay at least 550 m above terrain. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
 				if (restuss && ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled())
 				{
 					MessageQueueUpdateShipOnCollision const impact(Vector::zero, Vector::zero, 1.f);
