@@ -81,7 +81,9 @@ namespace PlayerShipControllerNamespace
 			if (area->getName() == restussName && ServerWorld::getSceneId() == "rori")
 			{
 				uint32 const faction = ship.getSpaceFaction();
-				if (ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
+				CreatureObject const * const pilot = ship.getPilot();
+				if (pilot && pilot->getPvpType() == PvpType_Declared && pilot->getPvpFaction() == faction &&
+					ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
 					(faction == 370444368u || faction == static_cast<uint32>(-615855020)))
 					continue;
 				restuss = true;
@@ -479,7 +481,7 @@ float PlayerShipController::realAlter(float const elapsedTime)
 				teleport(corrected, nullptr);
 				CreatureObject const * const pilot = owner->getPilot();
 				if (pilot)
-					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Register a factional PvP ship outside the region before flying low." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
 				if (restuss && ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled())
 				{
 					MessageQueueUpdateShipOnCollision const impact(Vector::zero, Vector::zero, 1.f);
