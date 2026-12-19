@@ -248,7 +248,7 @@ def _make_fake_oracle_connection(table_columns, table_rows, sequences, bad_deple
                 self._rows = [(272,)]
             elif ql == "select scheme from station_id_scheme where id = 1":
                 self._rows = [("gcc64",)]
-            elif "depleted_timestamp" in ql:
+            elif ql.startswith("select count(*) from ") and "depleted_timestamp" in ql:
                 self._rows = [(bad_depleted_count,)]
             elif "from user_tab_columns" in ql:
                 self._rows = [
