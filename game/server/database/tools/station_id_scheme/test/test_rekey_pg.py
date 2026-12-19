@@ -81,13 +81,13 @@ def psql(sql_text=None, sql_file=None, quiet=False):
         cmd.append("-qAt")
     if sql_file is not None:
         cmd.extend(["-f", str(sql_file)])
-        return subprocess.run(cmd, capture_output=True, text=True)
-    return subprocess.run(cmd, input=sql_text, capture_output=True, text=True)
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    return subprocess.run(cmd, input=sql_text, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def run_tool(args, stdin_text):
     binary = os.environ["STATION_ID_SCHEME_BIN"]
-    return subprocess.run([binary, *args], input=stdin_text, capture_output=True, text=True)
+    return subprocess.run([binary, *args], input=stdin_text, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def reset_schema():

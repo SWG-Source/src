@@ -208,8 +208,9 @@ class ImportOracleHelpersTest(unittest.TestCase):
         block = import_oracle.load_audit_pg_sql()
         clean = subprocess.run(
             ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-c", block],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
         )
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
         self.assertIn("RESULT: CLEAN (combined,", clean.stdout + clean.stderr)
@@ -221,8 +222,9 @@ class ImportOracleHelpersTest(unittest.TestCase):
         )
         bad = subprocess.run(
             ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-1", "-c", bad_sql],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
         )
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("Integer audit failed", bad.stdout + bad.stderr)

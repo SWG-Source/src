@@ -27,7 +27,7 @@ def generate(root=ROOT, postgresql=False):
     cmd = ['perl', str(root / 'game/server/database/tools/int32_audit/make_audit.pl')]
     if postgresql:
         cmd.append('--postgresql')
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout
 
 
 def parse_pg_schema_columns(schema_path):

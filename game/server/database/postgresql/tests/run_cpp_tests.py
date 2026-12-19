@@ -19,15 +19,15 @@ SRC_PG = REPO_ROOT / "engine" / "shared" / "library" / "sharedDatabaseInterface"
 
 
 def compile_and_run(cmd, binary, label):
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if res.returncode != 0:
-        print(f"COMPILE FAIL [{label}]:\n{res.stdout}{res.stderr}", file=sys.stderr)
+        print("COMPILE FAIL [{}]:\n{}{}".format(label, res.stdout, res.stderr), file=sys.stderr)
         return False
-    run = subprocess.run([str(binary)], capture_output=True, text=True)
+    run = subprocess.run([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if run.stdout:
-        print(f"[{label}] {run.stdout.strip()}", flush=True)
+        print("[{}] {}".format(label, run.stdout.strip()), flush=True)
     if run.returncode != 0:
-        print(f"RUN FAIL [{label}]:\n{run.stderr}", file=sys.stderr)
+        print("RUN FAIL [{}]:\n{}".format(label, run.stderr), file=sys.stderr)
         return False
     return True
 
@@ -36,7 +36,7 @@ def can_compile_m32(gxx, workdir):
     probe = workdir / "m32_probe.cpp"
     probe.write_text("#include <string>\nint main(){return int(sizeof(void*)==4 ? 0 : 1);}\n")
     out = workdir / "m32_probe"
-    res = subprocess.run([gxx, "-m32", "-std=c++17", str(probe), "-o", str(out)], capture_output=True)
+    res = subprocess.run([gxx, "-m32", "-std=c++17", str(probe), "-o", str(out)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return res.returncode == 0
 
 
@@ -85,9 +85,9 @@ def main():
             extra_includes = []
             pg_config = shutil.which("pg_config")
             if pg_config:
-                inc = subprocess.run([pg_config, "--includedir"], capture_output=True, text=True)
+                inc = subprocess.run([pg_config, "--includedir"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
                 if inc.returncode == 0 and inc.stdout.strip():
-                    extra_includes.append(f"-I{inc.stdout.strip()}")
+                    extra_includes.append("-I{}".format(inc.stdout.strip()))
             elif Path("/usr/include/postgresql/libpq-fe.h").is_file():
                 extra_includes.append("-I/usr/include/postgresql")
             cmd = [
