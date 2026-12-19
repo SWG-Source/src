@@ -121,7 +121,7 @@ void GetAllBattlefieldParticipant::getSQL(std::string &sql)
 
 DB::Query::QueryMode GetAllBattlefieldParticipant::getExecutionMode() const
 {
-	if (getProtocol()==DB::PROTOCOL_OCI)
+	if (getProtocol()!=DB::PROTOCOL_ODBC)
 		return (MODE_PLSQL_REFCURSOR);
 	else
 	{

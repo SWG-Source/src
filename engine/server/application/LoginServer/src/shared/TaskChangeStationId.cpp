@@ -76,6 +76,12 @@ TaskChangeStationId::ChangeStationIdQuery::ChangeStationIdQuery() :
 
 void TaskChangeStationId::ChangeStationIdQuery::getSQL(std::string &sql)
 {
+	if (getProtocol() == DB::PROTOCOL_POSTGRESQL)
+	{
+		sql = "select " + DatabaseConnection::getInstance().getSchemaQualifier() + "login_change_station_id($1, $2)";
+		return;
+	}
+
 	sql =
 		std::string("begin ")+
 			DatabaseConnection::getInstance().getSchemaQualifier()+"\n\

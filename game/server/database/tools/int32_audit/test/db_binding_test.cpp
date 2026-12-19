@@ -75,8 +75,19 @@ struct LoadRow
 class LoadObjectQuery : public DB::Query
 {
 public:
-	explicit LoadObjectQuery(size_t batch) : m_data(batch), m_batch(batch) {}
-	virtual void getSQL(std::string &sql) { sql = "begin :result := loader.load_object; end;"; }
+	explicit LoadObjectQuery(size_t batch, bool overflow = false) : m_data(batch), m_batch(batch), m_overflow(overflow) {}
+	virtual void getSQL(std::string &sql)
+	{
+		if (getProtocol() == DB::PROTOCOL_POSTGRESQL)
+		{
+			// PostgreSQL checks the exact projection and rejects oversized ints on write.
+			sql = "select object_id,x,y,z,quaternion_w,quaternion_x,quaternion_y,quaternion_z,";
+			sql += m_overflow ? "case when object_id=770000007 then 3000000000 else node_x end" : "node_x";
+			sql += ",node_y,node_z,object_template_id from loader_load_object() order by object_id";
+		}
+		else
+			sql = "begin :result := loader.load_object; end;";
+	}
 	virtual bool bindParameters() { return true; }
 	virtual bool bindColumns()
 	{
@@ -90,6 +101,7 @@ public:
 	std::vector<LoadRow> m_data;
 private:
 	size_t m_batch;
+	bool m_overflow;
 };
 
 // ----------------------------------------------------------------------
@@ -101,7 +113,12 @@ class DepletedQuery : public DB::Query
 {
 public:
 	DepletedQuery() : m_data(2) {}
-	virtual void getSQL(std::string &sql) { sql = "begin :result := int32test_null_cursor; end;"; }
+	virtual void getSQL(std::string &sql)
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "select resource_id, depleted_timestamp, case when depleted_timestamp is not null then 1.5 end, case when depleted_timestamp is not null then 'Y' end from resource_types where resource_id between 770000101 and 770000103 order by resource_id"
+			: "begin :result := int32test_null_cursor; end;";
+	}
 	virtual bool bindParameters() { return true; }
 	virtual bool bindColumns()
 	{
@@ -118,7 +135,12 @@ public:
 class VarrayInsertQuery : public DB::Query
 {
 public:
-	virtual void getSQL(std::string &sql) { sql = "begin insert into int32test_values (seq, v) select rownum, column_value from table(:arr); end;"; }
+	virtual void getSQL(std::string &sql)
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "insert into int32test_values (seq, v) select ord, value from unnest($1::bigint[]) with ordinality t(value, ord)"
+			: "begin insert into int32test_values (seq, v) select rownum, column_value from table(:arr); end;";
+	}
 	virtual bool bindParameters() { return bindParameter(m_values); }
 	virtual bool bindColumns() { return true; }
 	virtual QueryMode getExecutionMode() const { return MODE_PROCEXEC; }
@@ -128,7 +150,12 @@ public:
 class ReadCrcQuery : public DB::Query
 {
 public:
-	virtual void getSQL(std::string &sql) { sql = "select seq, case when seq <> 4 then v end, case when seq <> 4 then v end, nvl(to_char(v), 'NULL') from int32test_values order by seq"; } // row 4 holds 2^40, which no 32-bit column can read
+	virtual void getSQL(std::string &sql)
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "select seq, case when seq <> 4 then v end, case when seq <> 4 then v end, coalesce(v::text, 'NULL') from int32test_values order by seq"
+			: "select seq, case when seq <> 4 then v end, case when seq <> 4 then v end, nvl(to_char(v), 'NULL') from int32test_values order by seq";
+	} // row 4 holds 2^40, which no 32-bit column can read
 	virtual bool bindParameters() { return true; }
 	virtual bool bindColumns() { return bindCol(seq) && bindCol(asInt32) && bindCol(asUint32) && bindCol(text); }
 	virtual QueryMode getExecutionMode() const { return MODE_SQL; }
@@ -141,7 +168,12 @@ public:
 class ParamInsertQuery : public DB::Query
 {
 public:
-	virtual void getSQL(std::string &sql) { sql = "insert into int32test_values (seq, v) values (:seq, :v)"; }
+	virtual void getSQL(std::string &sql)
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "insert into int32test_values (seq, v) values ($1, $2)"
+			: "insert into int32test_values (seq, v) values (:seq, :v)";
+	}
 	virtual bool bindParameters() { return bindParameter(seq) && bindParameter(crc); }
 	virtual bool bindColumns() { return true; }
 	virtual QueryMode getExecutionMode() const { return MODE_DML; }
@@ -149,6 +181,34 @@ public:
 	DB::BindableUint32 crc;
 };
 
+#ifdef DBLIBRARY_POSTGRESQL
+class TextArrayQuery : public DB::Query
+{
+public:
+	virtual void getSQL(std::string &sql)
+	{
+		sql = "select item, $2::text, $3::float8 from unnest($1::text[]) with ordinality as t(item, i) order by i";
+	}
+	virtual bool bindParameters() { return bindParameter(items) && bindParameter(label) && bindParameter(coordinate); }
+	virtual bool bindColumns() { return bindCol(item) && bindCol(outputLabel) && bindCol(outputCoordinate); }
+	virtual QueryMode getExecutionMode() const { return MODE_SQL; }
+	DB::BindableVarrayString items;
+	DB::BindableString<64> item;
+	DB::BindableUnicode<64> label, outputLabel;
+	DB::BindableDouble coordinate, outputCoordinate;
+};
+
+class AllocateQuery : public DB::Query
+{
+public:
+	virtual void getSQL(std::string &sql) { sql = "begin objectidmanager.get_ids(:count,:first,:last); end;"; }
+	virtual bool bindParameters() { return bindParameter(count) && bindParameter(first) && bindParameter(last); }
+	virtual bool bindColumns() { return true; }
+	virtual QueryMode getExecutionMode() const { return MODE_PROCEXEC; }
+	DB::BindableInt32 count;
+	DB::BindableInt64 first, last;
+};
+#else
 class ReturnParamQuery : public DB::Query
 {
 public:
@@ -160,10 +220,17 @@ public:
 	DB::BindableString<20> s, t;
 };
 
+#endif
+
 class NullQuery : public DB::Query
 {
 public:
-	virtual void getSQL(std::string &sql) { sql = "select cast(null as number) from dual"; }
+	virtual void getSQL(std::string &sql)
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "select null::integer"
+			: "select cast(null as number) from dual";
+	}
 	virtual bool bindParameters() { return true; }
 	virtual bool bindColumns() { return bindCol(value); }
 	virtual QueryMode getExecutionMode() const { return MODE_SQL; }
@@ -220,7 +287,7 @@ int main()
 
 	Int32TestConnection::Parameters const parameters = Int32TestConnection::fromEnvironment();
 	DB::Server::setFatalOnError(false);
-	DB::Server *server = DB::Server::create(parameters.dsn.c_str(), parameters.user.c_str(), parameters.password.c_str(), DB::PROTOCOL_OCI, false);
+	DB::Server *server = DB::Server::create(parameters.dsn.c_str(), parameters.user.c_str(), parameters.password.c_str(), DB::PROTOCOL_DEFAULT, false);
 	DB::Session *session = server->getSession();
 	check(session != nullptr, "connected to the scratch schema");
 	if (!session)
@@ -228,11 +295,37 @@ int main()
 	session->setFatalOnError(false);
 
 	// --- scratch table (DDL commits, so before the transaction) ---
+#ifdef DBLIBRARY_POSTGRESQL
+	check(run(session, "create temporary table int32test_values (seq integer, v bigint)"), "create temporary int32test_values");
+	{
+		TextArrayQuery q;
+		std::string const special = "a,b{c}\"\\' \n\t";
+		check(q.items.create(session, "VAOFSTRING", parameters.schemaOwner(), 64), "create string array");
+		check(q.items.push_back(special) && q.items.push_back(std::string("NULL")) &&
+			q.items.push_back(std::string()) && q.items.push_back(true, special), "bind quoted, literal NULL, empty and null items");
+		check(!q.items.push_back(std::string("a\0b", 3)) && !q.items.push_back(std::string(65, 'x')),
+			"reject embedded NULs and oversized array items");
+		q.coordinate.setValue(0.0000000000000007321);
+		q.label.setValue(Unicode::utf8ToWide("M\xc3\xb6we \xe6\x98\x9f"));
+		check(session->exec(&q), "execute string array with scalar parameters");
+		check(q.fetch() == 1 && q.item.getValueASCII() == special, "array quoting round trip");
+		check(q.outputLabel.getValue() == q.label.getValue(), "multi-byte Unicode parameters round trip");
+		check(q.outputCoordinate.getValue() == q.coordinate.getValue(), "small double round trip");
+		check(q.fetch() == 1 && !q.item.isNull() && q.item.getValueASCII() == "NULL", "literal NULL text");
+		check(q.fetch() == 1 && q.item.isNull(), "empty array string stored as NULL");
+		check(q.fetch() == 1 && q.item.isNull() && q.fetch() == 0, "NULL item and end of cursor");
+		q.items.clear();
+		check(q.items.push_back(std::string("second")) && session->exec(&q) && q.fetch() == 1 &&
+			q.item.getValueASCII() == "second" && q.fetch() == 0, "reuse query with a different array");
+		q.done();
+	}
+#else
 	run(session, "begin execute immediate 'drop table int32test_values'; exception when others then null; end;");
 	check(run(session, "create table int32test_values (seq number, v number)"), "create scratch table int32test_values");
 	check(run(session, "create or replace function int32test_null_cursor return sys_refcursor as c sys_refcursor; begin open c for "
 		"select resource_id, depleted_timestamp, case when depleted_timestamp is null then null else 1.5 end, case when depleted_timestamp is null then null else 'Y' end "
 		"from resource_types where resource_id between 770000101 and 770000103 order by resource_id; return c; end;"), "create the scratch cursor function");
+#endif
 
 
 	// --- varray adapters: each column pushed at its own width, NULL as NULL ---
@@ -295,6 +388,7 @@ int main()
 			check(text[7] == "-1" && asUnsigned[7] == 4294967295u, "CRC 4294967295 parameter stored as -1, read back as 4294967295");
 		}
 	}
+#ifndef DBLIBRARY_POSTGRESQL
 	{
 		ReturnParamQuery q;
 		q.a = 41;
@@ -305,6 +399,7 @@ int main()
 		check(q.n.getValue() == 42 && q.s.getValueASCII() == "abcx", "out parameters: 42, \"abcx\"");
 		q.done();
 	}
+#endif
 	{
 		NullQuery q;
 		check(session->exec(&q) && q.fetch() == 1, "select NULL into BindableInt32");
@@ -315,7 +410,19 @@ int main()
 
 	// --- the object load path, in one transaction that is rolled back ---
 	check(session->setAutoCommitMode(false), "manual commit mode");
+#ifdef DBLIBRARY_POSTGRESQL
+	{
+		AllocateQuery q;
+		q.count = 10;
+		check(session->exec(&q) && q.count.getValue() > 0 &&
+			q.last.getValue() - q.first.getValue() + 1 == q.count.getValue(), "object ID INOUT and both 64-bit OUT parameters");
+		q.done();
+	}
+	check(run(session, "select loader_ensure_list()"), "initialize the session's locator table");
+	check(run(session, "insert into objects (object_id, node_x, node_y, node_z) select 770000000 + i, i, 1, 2 from generate_series(1,10) i"), "seed objects 770000001..770000010");
+#else
 	check(run(session, "insert into objects (object_id, node_x, node_y, node_z) select 770000000 + level, level, 1, 2 from dual connect by level <= 10"), "seed objects 770000001..770000010");
+#endif
 	check(run(session, "update objects set object_template_id = -1890265955, node_x = 7, node_y = 8, node_z = 9 where object_id = 770000002"), "give object 770000002 a negative template CRC");
 	check(run(session, "insert into object_list (object_id) select object_id from objects where object_id between 770000001 and 770000010"), "fill object_list with the 10 objects");
 
@@ -360,10 +467,12 @@ int main()
 	}
 
 	// --- an int column outside int32 fails the load; nothing is clamped ---
+#ifndef DBLIBRARY_POSTGRESQL
 	check(run(session, "update objects set node_x = 3000000000 where object_id = 770000007"), "seed node_x = 3000000000 on object 770000007");
+#endif
 	check(run(session, "delete from object_list") && run(session, "insert into object_list (object_id) select object_id from objects where object_id between 770000001 and 770000010"), "refill object_list");
 	{
-		LoadObjectQuery q(4);
+		LoadObjectQuery q(4, true);
 		bool execOk = session->exec(&q);
 		int rows = execOk ? 0 : -1;
 		bool clamped = false;
@@ -382,7 +491,7 @@ int main()
 			}
 		}
 		printf("  exec=%d, last fetch=%d, rows delivered before the failure=%d\n", execOk ? 1 : 0, rows, total);
-		check(rows < 0, "load of the out-of-range row fails (fetch returns -1, ORA-01455 logged above)");
+		check(rows < 0, "load of the out-of-range row fails (fetch returns -1)");
 		check(!clamped, "no clamped or wrapped value was delivered");
 		q.done();
 	}
@@ -414,7 +523,13 @@ int main()
 		q.done();
 	}
 	check(session->rollbackTransaction(), "rollback: the scratch schema is unchanged");
+#ifdef DBLIBRARY_POSTGRESQL
+	check(!run(session, "select 1 / 0"), "server rejects an invalid statement");
+	check(!session->commitTransaction(), "failed transaction cannot report a successful commit");
+	check(session->reset() && run(session, "select 1"), "session usable after rollback and reset");
+#else
 	run(session, "drop function int32test_null_cursor");
+#endif
 	session->setAutoCommitMode(true);
 	server->releaseSession(session);
 	server->disconnect();

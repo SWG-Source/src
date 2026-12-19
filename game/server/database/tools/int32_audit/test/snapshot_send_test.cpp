@@ -72,7 +72,7 @@ int main()
 {
 	DB::Server::setFatalOnError(false);
 	Int32TestConnection::Parameters const parameters = Int32TestConnection::fromEnvironment();
-	DB::Server *server = DB::Server::create(parameters.dsn.c_str(), parameters.user.c_str(), parameters.password.c_str(), DB::PROTOCOL_OCI, false);
+	DB::Server *server = DB::Server::create(parameters.dsn.c_str(), parameters.user.c_str(), parameters.password.c_str(), DB::PROTOCOL_DEFAULT, false);
 	DB::Session *session = server->getSession();
 	check(session != nullptr, "connected to the scratch schema");
 	if (!session)

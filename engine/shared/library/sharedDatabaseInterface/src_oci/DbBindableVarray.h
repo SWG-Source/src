@@ -31,8 +31,7 @@ namespace DB
 	// ======================================================================
 
 /**
- * Bindable array type.  Note:  only usable in OCI.  In ODBC, calling
- * any function on this class will FATAL.
+ * Batch parameters shared by the Oracle and PostgreSQL builds.
  */
 	class BindableVarray : public Bindable
 	{
@@ -45,6 +44,17 @@ namespace DB
 		void free();
 		void clear();
 
+#ifdef DBLIBRARY_POSTGRESQL
+		std::string postgresArray() const { return m_values + "}"; }
+		size_t size() const { return m_size; }
+
+	protected:
+		bool append(bool isNull, std::string const &value);
+
+	private:
+		std::string m_values;
+		size_t m_size;
+#else
 		OCIArray ** getBuffer();
 		OCIType   * getTDO();
 	
@@ -53,6 +63,7 @@ namespace DB
 		OCIType  *m_tdo;
 		OCIArray *m_data;
 		Session  *m_session;
+#endif
 	};
 
 // ======================================================================

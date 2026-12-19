@@ -7,6 +7,8 @@ This is the main server code for SWGSource 1.2 as originally forked from the htt
 
 # Building
 
+For the optional libpq driver and 64-bit server setup, see [PostgreSQL](game/server/database/postgresql/README.md). Oracle remains the default backend.
+
 ## Clang Versions
 
 **Important**: For versions of clang <= 4 you'll probably have to remove/omit a deprecated CFLAG or two from the CMakelists.txt file

@@ -38,7 +38,7 @@ void ConfigStationPlayersCollector::install(void)
 	KEY_STRING  (databasePWD, "changeme");
 	KEY_STRING  (databaseSchema, "character_data");
 	KEY_INT     (secondsBetweenDBReconnect, 45);
-	KEY_STRING  (databaseProtocol, "OCI");
+	KEY_STRING  (databaseProtocol, "DEFAULT");
 	KEY_BOOL    (enableQueryProfile,false);
 	KEY_BOOL    (verboseQueryMode,false);
 	KEY_INT     (databaseThreads, 3);

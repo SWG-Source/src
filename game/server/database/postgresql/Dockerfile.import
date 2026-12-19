@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+WORKDIR /import
+COPY import-requirements.txt .
+RUN python -m pip install --no-cache-dir -r import-requirements.txt
+COPY import_oracle.py guard.sql schema.sql check.sql ./
+USER nobody
+ENTRYPOINT ["python", "import_oracle.py"]

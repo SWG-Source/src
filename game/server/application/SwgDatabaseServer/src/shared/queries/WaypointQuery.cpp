@@ -141,7 +141,7 @@ void GetAllWaypoints::getSQL(std::string &sql)
 
 DB::Query::QueryMode GetAllWaypoints::getExecutionMode() const
 {
-	if (getProtocol()==DB::PROTOCOL_OCI)
+	if (getProtocol()!=DB::PROTOCOL_ODBC)
 		return (MODE_PLSQL_REFCURSOR);
 	else
 	{

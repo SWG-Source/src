@@ -3,7 +3,7 @@
 
 void DBTestQuery::getSQL(std::string &sql)
 {
-	sql=std::string("select 1 from dual");
+	sql = getProtocol() == DB::PROTOCOL_POSTGRESQL ? "select 1" : "select 1 from dual";
 }
 
 bool DBTestQuery::bindParameters()

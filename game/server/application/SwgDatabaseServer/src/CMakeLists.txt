@@ -356,7 +356,7 @@ target_link_libraries(SwgDatabaseServer
     sharedCommandParser
     sharedCompression
     sharedDatabaseInterface
-    sharedDatabaseInterface_oci
+    ${SWG_DATABASE_DRIVER}
     sharedDebug
     sharedFile
     sharedFoundation
@@ -405,7 +405,7 @@ add_executable(int32_db_binding_test EXCLUDE_FROM_ALL
     ${INT32_TEST_DIR}/db_binding_test.cpp
     ${INT32_TEST_DIR}/TestConnection.h
 )
-target_link_libraries(int32_db_binding_test ${SWG_DATABASE_SERVER_LIBRARIES})
+target_link_libraries(int32_db_binding_test -Wl,--start-group ${SWG_DATABASE_SERVER_LIBRARIES} -Wl,--end-group)
 
 # The SwgDatabaseServer sources without its main(), and the test's main().
 add_executable(int32_snapshot_send_test EXCLUDE_FROM_ALL

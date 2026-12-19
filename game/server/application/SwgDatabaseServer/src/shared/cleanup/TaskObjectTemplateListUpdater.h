@@ -18,7 +18,7 @@
 // ======================================================================
 
 /**
- * Runs scripts to do regular daily cleanup in the database.
+ * Refreshes the object template CRC table from a generated tab file.
  */
 class TaskObjectTemplateListUpdater : public DB::TaskRequest
 {
@@ -30,28 +30,6 @@ class TaskObjectTemplateListUpdater : public DB::TaskRequest
 
   private:
 	std::string         m_sPath;
-
-
-
-        class AnyQuery : public DB::Query
-        {
-          public:
-                AnyQuery( const char* pSQL );
-
-                virtual void getSQL(std::string &sql);
-                virtual bool bindParameters();
-                virtual bool bindColumns();
-                virtual QueryMode getExecutionMode() const;
-
-          private:
-                AnyQuery(const AnyQuery&);
-                AnyQuery& operator=(const AnyQuery&);
-
-
-                std::string m_sSQL;
-        };
 };
-
-// ======================================================================
 
 #endif

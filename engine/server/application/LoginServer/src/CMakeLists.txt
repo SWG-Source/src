@@ -129,7 +129,7 @@ target_link_libraries(LoginServer
     sharedCommandParser
     sharedCompression
     sharedDatabaseInterface
-    sharedDatabaseInterface_oci
+    ${SWG_DATABASE_DRIVER}
     sharedDebug
     sharedFile
     sharedFoundation

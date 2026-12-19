@@ -91,7 +91,7 @@ bool CommoditiesSnapshot::saveToDB(DB::Session *session)
 	}
 	DEBUG_REPORT_LOG(true, ("Snapshot calling MarketAuctionsBuffer.save().\n"));
 
-	session->setAutoCommitMode(false);
+	if (!session->setAutoCommitMode(false)) return false;
 	
 	// If we want to use database rferential integrity (and we do),
 	// then these must be executed in order!
@@ -112,7 +112,7 @@ bool CommoditiesSnapshot::saveToDB(DB::Session *session)
 	if (! (m_updateMarketAuctionsBuffer.save(session)))
 		return false;
 
-	session->commitTransaction();
+	if (!session->commitTransaction()) return false;
 	LOG("CommoditiesServer", ("finish save CommoditiesSnapshot"));
 	return true;
 }

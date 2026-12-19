@@ -49,6 +49,12 @@ TaskMapAccount::MapAccountQuery::MapAccountQuery() :
 // ----------------------------------------------------------------------
 
 void TaskMapAccount::MapAccountQuery::getSQL(std::string &sql) {
+	if (getProtocol() == DB::PROTOCOL_POSTGRESQL)
+	{
+		sql = "insert into " + DatabaseConnection::getInstance().getSchemaQualifier() + "account_map (parent_id, child_id) values ($1, $2) on conflict (child_id, parent_id) do nothing";
+		return;
+	}
+
     sql = std::string("begin ") + DatabaseConnection::getInstance().getSchemaQualifier() +
           "merge into account_map am using (select :parentID parent_id, :childID child_id from dual) v on (am.parent_id = v.parent_id and am.child_id = v.child_id) when not matched then insert (parent_id, child_id) values (v.parent_id, v.child_id); end;";
 }

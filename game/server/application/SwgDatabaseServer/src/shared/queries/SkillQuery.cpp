@@ -110,7 +110,7 @@ void GetAllSkills::getSQL(std::string &sql)
 
 DB::Query::QueryMode GetAllSkills::getExecutionMode() const
 {
-	DEBUG_FATAL (getProtocol()!=DB::PROTOCOL_OCI,("Skill persistance is not supported for PostgreSQL.\n"));
+	DEBUG_FATAL(getProtocol()==DB::PROTOCOL_ODBC, ("ODBC is unsupported for Skill.\n"));
 	return (MODE_PLSQL_REFCURSOR);
 }
 

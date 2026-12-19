@@ -95,7 +95,7 @@ bool SwgSnapshot::saveToDB(DB::Session *session) {
         Os::sleep(ConfigServerDatabase::getWriteDelay() * 1000);
     }
 
-    session->setAutoCommitMode(false);
+    if (!session->setAutoCommitMode(false)) return false;
 
     for (auto step = m_customStepList.begin(); step !=m_customStepList.end(); ++step)
     {
@@ -152,9 +152,7 @@ bool SwgSnapshot::saveToDB(DB::Session *session) {
     if (!(Snapshot::saveToDB(session))) { return false; }
 
     // commit/flush to the db
-    session->commitTransaction();
-
-    return true;
+    return session->commitTransaction();
 }
 
 // ----------------------------------------------------------------------
@@ -458,7 +456,7 @@ bool SwgSnapshot::load(DB::Session *session) {
         schema = DatabaseProcess::getInstance().getSchemaQualifier();
     }
 
-    session->setAutoCommitMode(false);
+    if (!session->setAutoCommitMode(false)) return false;
 
     int objectCount = 0;
     int objectsLocated;
@@ -523,8 +521,7 @@ bool SwgSnapshot::load(DB::Session *session) {
         DEBUG_REPORT_LOG(ConfigServerDatabase::getLogObjectLoading(), ("Load skipped because there were no objects.\n"));
     }
 
-    session->commitTransaction(); // will cause temp tables to be erased
-    return true;
+    return session->commitTransaction(); // clears the temporary object list
 }
 
 // ----------------------------------------------------------------------
