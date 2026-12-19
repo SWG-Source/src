@@ -82,9 +82,18 @@ def main():
 
         if not args.skip_libpq and os.environ.get("PGDATABASE"):
             out = workdir / "test_pg_libpq"
+            extra_includes = []
+            pg_config = shutil.which("pg_config")
+            if pg_config:
+                inc = subprocess.run([pg_config, "--includedir"], capture_output=True, text=True)
+                if inc.returncode == 0 and inc.stdout.strip():
+                    extra_includes.append(f"-I{inc.stdout.strip()}")
+            elif Path("/usr/include/postgresql/libpq-fe.h").is_file():
+                extra_includes.append("-I/usr/include/postgresql")
             cmd = [
                 gxx, "-m64", "-std=c++17", "-Wall", "-Wextra",
                 f"-I{SRC_PG}",
+                *extra_includes,
                 str(HERE / "test_pg_libpq.cpp"),
                 str(SRC_PG / "PostgresStatement.cpp"),
                 "-lpq",

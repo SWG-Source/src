@@ -329,7 +329,7 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
                 row_for("version_number", {"version_number": 272, "min_version_number": 272})
             ],
             "station_id_scheme": [
-                row_for("station_id_scheme", {"id": 1, "scheme": "gcc64", "basis": "evidence"})
+                row_for("station_id_scheme", {"id": 1, "scheme": "gcc64", "basis": "evidence", "recorded_at": now})
             ],
             "clock": [
                 row_for("clock", {"last_save_time": 1000, "last_save_timestamp": now})
@@ -338,7 +338,7 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
                 row_for("free_object_ids", {"start_id": 1000000, "end_id": None})
             ],
             "cluster_list": [
-                row_for("cluster_list", {"id": 1, "name": "TestCluster", "address": "127.0.0.1"})
+                row_for("cluster_list", {"id": 1, "name": "TestCluster", "address": "127.0.0.1", "group_id": 1})
             ],
             "objects": [
                 row_for("objects", {
