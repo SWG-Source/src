@@ -262,14 +262,18 @@ def restore_sequences(source, target):
 def verify_sequences(target, expected_sequences):
     for name, expected_value in expected_sequences.items():
         target.execute(
-            "select last_value, is_called from pg_sequences "
+            "select 1 from pg_sequences "
             "where schemaname = 'public' and sequencename = %s",
             (name,),
         )
-        row = target.fetchone()
-        if row is None:
+        if target.fetchone() is None:
             raise ValueError(f"Missing PostgreSQL sequence {name}")
-        last_value, is_called = row
+        target.execute(
+            sql.SQL("SELECT last_value, is_called FROM {}").format(
+                sql.Identifier("public", name)
+            )
+        )
+        last_value, is_called = target.fetchone()
         next_value = int(last_value) + (1 if is_called else 0)
         if next_value < expected_value:
             raise ValueError(
