@@ -54,15 +54,17 @@ The defaults are `swg`, `127.0.0.1`, 10, 250 and 10 respectively. Ant passes the
 Use Python 3.12 with the optional dependencies from `import-requirements.txt`. Only the conversion tool needs the Python database drivers. Use a quiet copy of one **combined** v272 Oracle schema. Keep both game servers stopped. Preserve the original database backup and chat files. Set `SWG_ORACLE_DSN`, `SWG_ORACLE_USER`, `SWG_ORACLE_PASSWORD` and the destination libpq variables. The Oracle connection must support the Python driver's thin mode.
 
 ```sh
+# Pre-import read-only audit on the Oracle source (run as schema owner):
+#   sqlplus /nolog -> @../tools/int32_audit/audit.sql game  (and login / sp-character)
 python3 -m venv /tmp/swg-import-venv
 /tmp/swg-import-venv/bin/python -m pip install -r import-requirements.txt
-/tmp/swg-import-venv/bin/python import_oracle.py
+/tmp/swg-import-venv/bin/python import_oracle.py --verify
 # Review the dry run and any skipped custom tables before committing.
-/tmp/swg-import-venv/bin/python import_oracle.py --commit
+/tmp/swg-import-venv/bin/python import_oracle.py --verify --commit
 bash manage.sh install
 ```
 
-The importer creates the baseline in an empty PostgreSQL database, copies named columns in foreign-key order from a read-only Oracle transaction, checks counts, and restores the five sequence watermarks. It preserves the source `station_id_scheme`, signed CRCs, world clock and free ID ranges. It checks these ranges against existing object and message IDs. An unlabelled database must first be resolved using the [station ID tool](../tools/station_id_scheme/README.md). Added columns or missing baseline tables stop the import. Additional Oracle tables are reported and skipped. Separate login, gold and per-cluster Oracle schemas, custom PL/SQL and external tools require their own conversion.
+The importer creates the baseline in an empty PostgreSQL database, rejects pre-update-273 `resource_types.depleted_timestamp` values in `2147483648..4294967295` (see `SWG-Source/src#53`), copies named columns in foreign-key order from a read-only Oracle transaction, checks counts, restores the five sequence watermarks, and executes `../tools/int32_audit/audit_pg.sql` against the uncommitted target so narrow-column overflows (`rank`, `posture`, `color`, `port`, etc.) fail before commit. Passing `--verify` additionally compares order-independent, multiplicity-sensitive SHA-256 multiset digests of every copied table's values between Oracle and PostgreSQL (treating empty strings as NULL to match Oracle) and verifies every restored sequence watermark. It preserves the source `station_id_scheme`, signed CRCs, world clock and free ID ranges. It checks these ranges against existing object and message IDs. An unlabelled database must first be resolved using the [station ID tool](../tools/station_id_scheme/README.md), and a `gcc64` database can optionally be converted to `gcc32` with `stationIdScheme rekey` before or after import. Added columns or missing baseline tables stop the import. Additional Oracle tables are reported and skipped. Separate login, gold and per-cluster Oracle schemas, custom PL/SQL and external tools require their own conversion.
 
 ## Integration tests
 
@@ -78,7 +80,7 @@ bash src/game/server/database/postgresql/tests/run.sh
 
 Omit `SWG_PG_TEST_BUILD` for SQL-only tests. With a configured PostgreSQL CMake tree the suite also builds and runs the three native database tests. It covers all 25 generated object types, character and market operations, concurrent ID allocation, cleanup, invalid startup state and repeated initialization.
 
-For an end-to-end check, start an isolated two-planet cluster with Tatooine and tutorial, create a character, enter the tutorial, log out and shut down normally. Record the account ID, character ID and inventory before restarting. Check that the same account can re-enter with those IDs and the same items. Repeat with a save imported from an isolated Oracle instance.
+For an end-to-end check, start an isolated two-planet cluster with Tatooine and tutorial, create a character, enter the tutorial, log out and shut down normally. Record the account ID, character ID and inventory before restarting. Check that the same account can re-enter with those IDs and the same items. Repeat with a save imported from an isolated Oracle instance. See [live persistence checks and SWG Test Studio notes](docs/live-persistence-and-test-studio.md) and `tests/capture_character_state.sql` for deterministic before/after SQL diffs and PostgreSQL fixture-reset patterns.
 
 ## Implementation notes
 

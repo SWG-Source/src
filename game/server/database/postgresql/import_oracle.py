@@ -6,15 +6,30 @@ The source transaction is read-only. Neither mode replaces any existing tables.
 """
 import argparse
 from collections import defaultdict
+import datetime
+from decimal import Decimal
+import hashlib
+import math
 import os
 from pathlib import Path
+import re
 import sys
 
-import oracledb
-import psycopg
-from psycopg import sql
+try:
+    import oracledb
+except ImportError:
+    oracledb = None
+
+try:
+    import psycopg
+    from psycopg import sql
+except ImportError:
+    psycopg = None
+    sql = None
 
 ROOT = Path(__file__).resolve().parent
+AUDIT_PG_SQL = ROOT.parent / "tools" / "int32_audit" / "audit_pg.sql"
+MULTISET_MODULUS = 1 << 256
 SEQUENCES = {
     "gcw_leaderboard_period_seq": ("gcw_leaderboard", "period"),
     "gcw_leaderboard_entry_seq": ("gcw_leaderboard_entries", "entry"),
@@ -29,6 +44,100 @@ def required(name):
     if not value:
         raise ValueError(f"Set {name} before importing")
     return value
+
+
+def _normalize_decimal_text(value):
+    if value.is_nan():
+        return "NaN"
+    if not value.is_finite():
+        return str(value)
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if text in ("", "-0"):
+        return "0"
+    return text
+
+
+def canonicalize_value(value):
+    """Canonical byte representation for Oracle-vs-PostgreSQL multiset checks."""
+    if value is None:
+        return b"N"
+    if isinstance(value, str):
+        if value == "":
+            # Oracle stores empty strings as NULL.
+            return b"N"
+        encoded = value.encode("utf-8")
+        return b"S" + str(len(encoded)).encode("ascii") + b":" + encoded
+    if isinstance(value, bool):
+        return b"B1" if value else b"B0"
+    if isinstance(value, int):
+        return b"D" + str(value).encode("ascii")
+    if isinstance(value, Decimal):
+        return b"D" + _normalize_decimal_text(value).encode("ascii")
+    if isinstance(value, float):
+        if math.isnan(value):
+            return b"DNaN"
+        if not math.isfinite(value):
+            return b"D" + str(value).encode("ascii")
+        return b"D" + _normalize_decimal_text(Decimal(str(value))).encode("ascii")
+    if isinstance(value, datetime.datetime):
+        stamp = value.strftime("%Y-%m-%d %H:%M:%S")
+        if value.microsecond:
+            stamp += "." + f"{value.microsecond:06d}".rstrip("0")
+        return b"T" + stamp.encode("ascii")
+    if isinstance(value, datetime.date):
+        return b"T" + value.strftime("%Y-%m-%d").encode("ascii")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return b"X" + str(len(raw)).encode("ascii") + b":" + raw
+    encoded = str(value).encode("utf-8")
+    return b"U" + str(len(encoded)).encode("ascii") + b":" + encoded
+
+
+def row_digest_int(row):
+    hasher = hashlib.sha256()
+    hasher.update(str(len(row)).encode("ascii") + b"|")
+    for value in row:
+        token = canonicalize_value(value)
+        hasher.update(str(len(token)).encode("ascii") + b":" + token + b";")
+    return int.from_bytes(hasher.digest(), "big")
+
+
+def multiset_digest(rows):
+    """Order-independent, multiplicity-sensitive (count, sha256-sum-mod-2^256)."""
+    count = 0
+    total = 0
+    for row in rows:
+        total = (total + row_digest_int(row)) % MULTISET_MODULUS
+        count += 1
+    return count, f"{total:064x}"
+
+
+def load_audit_pg_sql():
+    """Load the PL/pgSQL DO block from audit_pg.sql without psql metacommands."""
+    text = AUDIT_PG_SQL.read_text()
+    match = re.search(r"(DO\s+\$swg_int32_audit\$.*?\$swg_int32_audit\$;)", text, re.S)
+    if not match:
+        raise ValueError(f"Could not locate audit DO block in {AUDIT_PG_SQL}")
+    return match.group(1)
+
+
+def check_depleted_timestamps(source):
+    """Reject pre-update-273 resource_types.depleted_timestamp values."""
+    source.execute(
+        'SELECT count(*) FROM "RESOURCE_TYPES" '
+        'WHERE "DEPLETED_TIMESTAMP" BETWEEN 2147483648 AND 4294967295'
+    )
+    row = source.fetchone()
+    bad_count = int(row[0]) if row else 0
+    if bad_count > 0:
+        raise ValueError(
+            f"resource_types.depleted_timestamp has {bad_count} row(s) in "
+            "2147483648..4294967295 (pre-Sep-2023 64-bit Oracle encoding of "
+            "0xFFFFFFFF instead of -1; see update 273 / SWG-Source/src#53). "
+            "Normalize those rows on Oracle before importing."
+        )
 
 
 def tables(source, target):
@@ -103,6 +212,7 @@ def restore_sequences(source, target):
     # caches. Preserve that high water mark, including gaps from deletions.
     source.execute("select sequence_name, last_number from user_sequences")
     numbers = dict(source)
+    expected = {}
     for name, (table, column) in SEQUENCES.items():
         if name.upper() not in numbers:
             raise ValueError(f"Missing Oracle sequence {name}")
@@ -110,10 +220,50 @@ def restore_sequences(source, target):
             sql.Identifier(column), sql.Identifier("public", table)))
         value = max(1, target.fetchone()[0] + 1, int(numbers[name.upper()]))
         target.execute("select setval(%s::regclass, %s, false)", (name, value))
+        expected[name] = value
+    return expected
+
+
+def verify_sequences(target, expected_sequences):
+    for name, expected_value in expected_sequences.items():
+        target.execute(
+            "select last_value, is_called from pg_sequences "
+            "where schemaname = 'public' and sequencename = %s",
+            (name,),
+        )
+        row = target.fetchone()
+        if row is None:
+            raise ValueError(f"Missing PostgreSQL sequence {name}")
+        last_value, is_called = row
+        next_value = int(last_value) + (1 if is_called else 0)
+        if next_value < expected_value:
+            raise ValueError(
+                f"Sequence watermark mismatch in {name}: next={next_value}, expected>={expected_value}"
+            )
+
+
+def verify_table_values(source, target, table, columns):
+    oracle_projection = ", ".join(f'"{c.upper()}"' for c in columns)
+    source.execute(f'SELECT {oracle_projection} FROM "{table.upper()}"')
+    oracle_count, oracle_digest = multiset_digest(source)
+
+    pg_name = sql.Identifier("public", table)
+    pg_fields = sql.SQL(", ").join(map(sql.Identifier, columns))
+    target.execute(sql.SQL("SELECT {} FROM {}").format(pg_fields, pg_name))
+    pg_count, pg_digest = multiset_digest(target)
+
+    if (oracle_count, oracle_digest) != (pg_count, pg_digest):
+        raise ValueError(
+            f"Value verification mismatch in {table}: "
+            f"oracle=({oracle_count}, {oracle_digest[:12]}), "
+            f"postgres=({pg_count}, {pg_digest[:12]})"
+        )
+    return pg_count
 
 
 def validate(target):
     target.execute((ROOT / "check.sql").read_text())
+    target.execute(load_audit_pg_sql())
     # A gap in a reserved range is legitimate. An allocated object or message
     # inside a free range would allow the server to issue the same ID twice.
     for table, column in [("objects", "object_id"), ("messages", "message_id")]:
@@ -126,7 +276,7 @@ def validate(target):
             raise ValueError(f"Free ID range overlaps {table}.{column}")
 
 
-def migrate(oracle, postgres):
+def migrate(oracle, postgres, verify=False):
     with oracle.cursor() as source, postgres.cursor() as target:
         source.execute("set transaction read only")
         source.execute("select version_number from version_number")
@@ -135,6 +285,7 @@ def migrate(oracle, postgres):
         source.execute("select scheme from station_id_scheme where id = 1")
         if source.fetchone() not in (("gcc32",), ("gcc64",)):
             raise ValueError("Resolve the station ID scheme on Oracle before importing")
+        check_depleted_timestamps(source)
 
         target.execute((ROOT / "guard.sql").read_text())
         target.execute("select to_regclass('public.version_number')")
@@ -142,25 +293,40 @@ def migrate(oracle, postgres):
             raise ValueError("Target already contains a schema. Import into an empty database")
         target.execute((ROOT / "schema.sql").read_text())
         count = rows = 0
+        copied = []
         for table, columns in tables(source, target):
             rows += copy_table(source, target, table, columns)
+            copied.append((table, columns))
             count += 1
-        restore_sequences(source, target)
+        expected_sequences = restore_sequences(source, target)
         validate(target)
+        if verify:
+            verified_rows = 0
+            for table, columns in copied:
+                verified_rows += verify_table_values(source, target, table, columns)
+            verify_sequences(target, expected_sequences)
+            print(f"Verified multiset checksums for {verified_rows} rows across {count} tables and {len(expected_sequences)} sequences.", flush=True)
         return count, rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", action="store_true", help="commit the validated copy")
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="compare order-independent row/value multiset digests and sequence watermarks",
+    )
     args = parser.parse_args()
+    if oracledb is None or psycopg is None:
+        raise ValueError("Install import-requirements.txt (oracledb and psycopg) to run import_oracle.py")
     database = required("PGDATABASE")
     oracledb.defaults.fetch_decimals = True
     with oracledb.connect(user=required("SWG_ORACLE_USER"), password=required("SWG_ORACLE_PASSWORD"),
                           dsn=required("SWG_ORACLE_DSN")) as oracle, psycopg.connect() as postgres:
         if postgres.info.dbname != database:
             raise ValueError("PGDATABASE must be the name of the dedicated target database")
-        tables_copied, rows = migrate(oracle, postgres)
+        tables_copied, rows = migrate(oracle, postgres, verify=args.verify)
         if args.commit:
             postgres.commit()
             print(f"Committed {rows} rows in {tables_copied} tables. Run manage.sh install or boot the server.")
@@ -172,7 +338,14 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, oracledb.Error, psycopg.Error) as error:
+    except Exception as error:
+        known = (ValueError,)
+        if oracledb is not None:
+            known += (oracledb.Error,)
+        if psycopg is not None:
+            known += (psycopg.Error,)
+        if not isinstance(error, known):
+            raise
         # Avoid printing COPY's error context, which may include player data.
         print("Import failed:", str(error).splitlines()[0], file=sys.stderr)
         sys.exit(1)

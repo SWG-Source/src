@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generator tests and optional Oracle fixtures; never connects to a database.
+"""Generator tests and optional Oracle/PostgreSQL fixtures; never connects to a database.
 
-Run normally for local checks. --oracle-fixtures DIRECTORY additionally writes
-scripts for a disposable EMPTY schema. Run each case in a separate SQLPlus
-session; audit.sql intentionally exits on failure. These fixtures exercise the
-SQL audit, not the game's complete DDL or the OCI bindings.
+Run normally for local checks. --oracle-fixtures DIRECTORY or --pg-fixtures
+DIRECTORY additionally writes scripts for a disposable EMPTY schema. Run each
+case in a separate SQLPlus / psql session; the audits intentionally exit on
+failure. These fixtures exercise the SQL audits, not the game's complete DDL or
+the database drivers.
 """
 import argparse
 from pathlib import Path
@@ -17,11 +18,37 @@ import unittest
 HERE = Path(__file__).resolve().parent.parent
 ROOT = HERE.parents[4]
 ENTRY = re.compile(r"^\s*'(game|login|sp-character)\.([A-Z0-9_]+)\.([A-Z0-9_]+)\.([^']+)'[,]?$", re.M)
+PG_ENTRY = re.compile(r"^\s*'(game|login|sp-character)\.([a-z0-9_]+)\.([a-z0-9_]+)\.([^']+)'[,]?$", re.M)
+PG_TEMP_TABLES = {'OBJECT_LIST', 'TEMP_FREE_OBJECT_IDS'}
 
 
-def generate(root=ROOT):
-    return subprocess.run(['perl', str(root / 'game/server/database/tools/int32_audit/make_audit.pl')],
-                          check=True, capture_output=True, text=True).stdout
+def generate(root=ROOT, postgresql=False):
+    cmd = ['perl', str(root / 'game/server/database/tools/int32_audit/make_audit.pl')]
+    if postgresql:
+        cmd.append('--postgresql')
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def parse_pg_schema_columns(schema_path):
+    tables = {}
+    current = None
+    for line in schema_path.read_text().splitlines():
+        match = re.match(r"^\s*create\s+table\s+(\w+)\s*\(", line, re.I)
+        if match:
+            current = match.group(1).lower()
+            tables[current] = set()
+            continue
+        if current is None:
+            continue
+        if re.match(r"^\s*\);", line):
+            current = None
+            continue
+        if re.match(r"^\s*(constraint|primary\s+key|foreign\s+key|unique|--|$)", line, re.I):
+            continue
+        col_match = re.match(r"^\s*(\w+)\s+", line)
+        if col_match:
+            tables[current].add(col_match.group(1).lower())
+    return tables
 
 
 def fixture_root(dest):
@@ -51,6 +78,24 @@ def fixture_root(dest):
 class AuditGeneration(unittest.TestCase):
     def test_checked_in_output(self):
         self.assertEqual(generate(), (HERE / 'audit.sql').read_text())
+
+    def test_checked_in_postgresql_output_and_schema_coverage(self):
+        pg_sql = generate(postgresql=True)
+        self.assertEqual(pg_sql, (HERE / 'audit_pg.sql').read_text())
+        oracle_entries = {
+            (schema, table.lower(), column.lower(), kind)
+            for schema, table, column, kind in ENTRY.findall(generate())
+            if table not in PG_TEMP_TABLES
+        }
+        pg_entries = set(PG_ENTRY.findall(pg_sql))
+        self.assertEqual(pg_entries, oracle_entries)
+        pg_tables = parse_pg_schema_columns(ROOT / 'game/server/database/postgresql/schema.sql')
+        missing = sorted(
+            (schema, table, column)
+            for schema, table, column, _ in pg_entries
+            if column not in pg_tables.get(table, set())
+        )
+        self.assertEqual(missing, [])
 
     def test_schema_partition_and_known_contracts(self):
         entries = set(ENTRY.findall(generate()))
@@ -120,9 +165,55 @@ These tests prove audit control flow, not fidelity of production schema/data.
 ''')
 
 
+def pg_fixtures(destination):
+    destination.mkdir(parents=True, exist_ok=False)
+    shutil.copy2(HERE / 'audit_pg.sql', destination / 'audit_pg.sql')
+    entries = PG_ENTRY.findall(generate(postgresql=True))
+    for schema in ('game', 'login', 'sp-character'):
+        columns = {}
+        for kind, table, column, _ in entries:
+            if kind == schema:
+                columns.setdefault(table, set()).add(column)
+        setup = '\\set ON_ERROR_STOP on\n'
+        setup += '-- DESTRUCTIVE TEST FIXTURE: use a dedicated EMPTY disposable schema.\n'
+        for table, names in sorted(columns.items()):
+            setup += 'create table "{}" ({});\n'.format(table, ', '.join('"{}" numeric'.format(c) for c in sorted(names)))
+        (destination / ('setup-' + schema + '.sql')).write_text(setup)
+    cases = {
+        'empty-combined': '\\i audit_pg.sql\n',
+        'empty-game': '\\set schema_kind game\n\\i audit_pg.sql\n',
+        'invalid-kind': '\\set schema_kind wrong\n\\i audit_pg.sql\n',
+        'clean-combined': '\\i audit_pg.sql\n',
+        'clean-game': '\\set schema_kind game\n\\i audit_pg.sql\n',
+        'clean-login': '\\set schema_kind login\n\\i audit_pg.sql\n',
+        'clean-sp-character': '\\set schema_kind sp-character\n\\i audit_pg.sql\n',
+        'wrong-schema': '\\set schema_kind login\n\\i audit_pg.sql\n',
+        'out-of-range': 'begin;\ninsert into creature_objects (rank) values (256);\n\\set schema_kind game\n\\i audit_pg.sql\nrollback;\n',
+        'fraction': 'begin;\ninsert into creature_objects (rank) values (0.5);\n\\set schema_kind game\n\\i audit_pg.sql\nrollback;\n',
+        'null-info': 'begin;\ninsert into creature_objects (rank, posture) values (null, null);\n\\set schema_kind game\n\\i audit_pg.sql\nrollback;\n',
+        'missing-column': 'alter table creature_objects drop column rank;\n\\set schema_kind game\n\\i audit_pg.sql\n',
+    }
+    for name, sql in cases.items():
+        (destination / (name + '.sql')).write_text('\\set ON_ERROR_STOP on\n' + sql)
+    (destination / 'CASES.txt').write_text('''Run from this directory, using psql sessions connected to disposable databases.
+Fresh empty database: empty-combined, empty-game, invalid-kind => nonzero, no CLEAN.
+After setup-game: clean-game, null-info => zero and CLEAN (null-info also INFO).
+After setup-login: clean-login => zero and CLEAN; no game columns required.
+After setup-sp-character: clean-sp-character => zero and CLEAN.
+After setup-game+login+sp-character: clean-combined => zero and CLEAN.
+After setup-game: wrong-schema => nonzero, missing login columns, no CLEAN.
+After setup-game: out-of-range, fraction => nonzero and PROBLEM.
+After setup-game LAST: missing-column => nonzero and missing required column.
+missing-column commits DDL; drop/recreate the disposable database afterwards.
+psql invocation: psql -X -v ON_ERROR_STOP=1 -f CASE.sql.
+These tests prove audit control flow, not fidelity of production schema/data.
+''')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--oracle-fixtures', type=Path)
+    parser.add_argument('--pg-fixtures', type=Path)
     args = parser.parse_args()
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(AuditGeneration))
     if not result.wasSuccessful():
@@ -130,3 +221,6 @@ if __name__ == '__main__':
     if args.oracle_fixtures:
         oracle_fixtures(args.oracle_fixtures)
         print('Oracle fixtures written to', args.oracle_fixtures)
+    if args.pg_fixtures:
+        pg_fixtures(args.pg_fixtures)
+        print('PostgreSQL fixtures written to', args.pg_fixtures)

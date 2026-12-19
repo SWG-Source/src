@@ -43,6 +43,12 @@ expect_rejection 'Unknown station ID scheme' "${query[@]}" -1 -c 'delete from st
 expect_rejection 'overlapping object ID ranges' "${query[@]}" -1 -c 'insert into free_object_ids values (1,10), (6,12)' -f ../check.sql
 [[ $("${query[@]}" -c "select count(*) from cluster_list") == 1 ]]
 bash ../manage.sh check
+audit_out=$("${query[@]}" -v ON_ERROR_STOP=1 -f ../../tools/int32_audit/audit_pg.sql 2>&1)
+[[ "$audit_out" == *'RESULT: CLEAN (combined,'* ]] || { echo "$audit_out" >&2; exit 1; }
+expect_rejection 'Integer audit failed' bash -c '
+    psql -X -w -v ON_ERROR_STOP=1 -1 -c "insert into objects (object_id) values (770099901); insert into creature_objects (object_id, rank) values (770099901, 256);" -f ../../tools/int32_audit/audit_pg.sql
+'
+[[ $("${query[@]}" -c "select count(*) from objects where object_id = 770099901") == 0 ]]
 python3 objects.py | "${query[@]}"
 "${query[@]}" -f roundtrip.sql
 "${query[@]}" -f maintenance.sql
