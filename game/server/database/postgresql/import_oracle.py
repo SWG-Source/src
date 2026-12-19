@@ -303,9 +303,23 @@ def verify_table_values(source, target, table, columns, col_types=None):
     return pg_count
 
 
+def _audit_notice_handler(diag):
+    message = diag.message_primary or ""
+    if message.startswith(("PROBLEM ", "INFO ", "int32 audit:", "RESULT:")):
+        print(f"audit_pg: {message}", file=sys.stderr, flush=True)
+
+
 def validate(target):
     target.execute((ROOT / "check.sql").read_text())
-    target.execute(load_audit_pg_sql())
+    conn = getattr(target, "connection", None)
+    can_attach = conn is not None and hasattr(conn, "add_notice_handler") and hasattr(conn, "remove_notice_handler")
+    if can_attach:
+        conn.add_notice_handler(_audit_notice_handler)
+    try:
+        target.execute(load_audit_pg_sql())
+    finally:
+        if can_attach:
+            conn.remove_notice_handler(_audit_notice_handler)
     # A gap in a reserved range is legitimate. An allocated object or message
     # inside a free range would allow the server to issue the same ID twice.
     for table, column in [("objects", "object_id"), ("messages", "message_id")]:

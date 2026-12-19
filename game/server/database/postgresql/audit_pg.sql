@@ -210,7 +210,7 @@ DECLARE
 		'game.weapon_objects.elemental_value.int32',
 		'game.weapon_objects.accuracy.int32',
 		'game.weapon_objects.attack_cost.int32',
-		'login.account_extract.user_id.int32',
+		'login.account_extract.user_id.r:-2147483648:4294967295',
 		'login.account_extract.subscription_id.int32',
 		'login.account_extract.plan_id.int32',
 		'login.account_extract.status.int32',

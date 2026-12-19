@@ -270,7 +270,16 @@ if ($postgresql)
 		OBJECT_LIST => 1,
 		TEMP_FREE_OBJECT_IDS => 1,
 	);
-	my @pgSorted = grep {
+	# postgresql/schema.sql stores account_extract.user_id as bigint so
+	# external extracts holding unsigned 32-bit station IDs (2147483648..
+	# 4294967295) pass import and can be folded by stationIdScheme --postgresql
+	# rekey. Keep Oracle audit.sql unchanged.
+	my %pgKindOverrides = (
+		'ACCOUNT_EXTRACT.USER_ID.int32' => 'ACCOUNT_EXTRACT.USER_ID.r:-2147483648:4294967295',
+	);
+	my @pgSorted = map {
+		exists $pgKindOverrides{$_} ? $pgKindOverrides{$_} : $_;
+	} grep {
 		my ($table) = split(/\./, $_);
 		!$pgTempTables{$table};
 	} @sorted;

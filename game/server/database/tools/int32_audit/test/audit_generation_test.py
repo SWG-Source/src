@@ -20,6 +20,7 @@ ROOT = HERE.parents[4]
 ENTRY = re.compile(r"^\s*'(game|login|sp-character)\.([A-Z0-9_]+)\.([A-Z0-9_]+)\.([^']+)'[,]?$", re.M)
 PG_ENTRY = re.compile(r"^\s*'(game|login|sp-character)\.([a-z0-9_]+)\.([a-z0-9_]+)\.([^']+)'[,]?$", re.M)
 PG_TEMP_TABLES = {'OBJECT_LIST', 'TEMP_FREE_OBJECT_IDS'}
+PG_KIND_OVERRIDES = {('login', 'account_extract', 'user_id'): 'r:-2147483648:4294967295'}
 
 
 def generate(root=ROOT, postgresql=False):
@@ -84,7 +85,12 @@ class AuditGeneration(unittest.TestCase):
         self.assertEqual(pg_sql, (HERE / 'audit_pg.sql').read_text())
         self.assertEqual(pg_sql, (ROOT / 'game/server/database/postgresql/audit_pg.sql').read_text())
         oracle_entries = {
-            (schema, table.lower(), column.lower(), kind)
+            (
+                schema,
+                table.lower(),
+                column.lower(),
+                PG_KIND_OVERRIDES.get((schema, table.lower(), column.lower()), kind),
+            )
             for schema, table, column, kind in ENTRY.findall(generate())
             if table not in PG_TEMP_TABLES
         }
