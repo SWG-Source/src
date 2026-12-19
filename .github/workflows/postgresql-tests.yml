@@ -202,6 +202,15 @@ jobs:
             dropdb swg_capture_test
           } 2>&1 | tee ci-results/capture-smoke.log
 
+      - name: Dockerfile.import container build & smoke test
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            docker build -f game/server/database/postgresql/Dockerfile.import -t swg-import-ci game/server/database/postgresql
+            docker run --rm --entrypoint python swg-import-ci -c "import import_oracle; b = import_oracle.load_audit_pg_sql(); assert 'RESULT: CLEAN' in b; print('Dockerfile.import OK')"
+            docker rmi swg-import-ci
+          } 2>&1 | tee ci-results/dockerfile-import.log
+
       - name: Preserve results including failed checks
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

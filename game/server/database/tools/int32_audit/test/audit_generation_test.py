@@ -82,6 +82,7 @@ class AuditGeneration(unittest.TestCase):
     def test_checked_in_postgresql_output_and_schema_coverage(self):
         pg_sql = generate(postgresql=True)
         self.assertEqual(pg_sql, (HERE / 'audit_pg.sql').read_text())
+        self.assertEqual(pg_sql, (ROOT / 'game/server/database/postgresql/audit_pg.sql').read_text())
         oracle_entries = {
             (schema, table.lower(), column.lower(), kind)
             for schema, table, column, kind in ENTRY.findall(generate())

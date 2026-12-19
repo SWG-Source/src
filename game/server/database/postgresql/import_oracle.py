@@ -29,7 +29,9 @@ except ImportError:
     sql = None
 
 ROOT = Path(__file__).resolve().parent
-AUDIT_PG_SQL = ROOT.parent / "tools" / "int32_audit" / "audit_pg.sql"
+LOCAL_AUDIT_PG_SQL = ROOT / "audit_pg.sql"
+FALLBACK_AUDIT_PG_SQL = ROOT.parent / "tools" / "int32_audit" / "audit_pg.sql"
+AUDIT_PG_SQL = LOCAL_AUDIT_PG_SQL if LOCAL_AUDIT_PG_SQL.is_file() else FALLBACK_AUDIT_PG_SQL
 MULTISET_MODULUS = 1 << 256
 SEQUENCES = {
     "gcw_leaderboard_period_seq": ("gcw_leaderboard", "period"),
@@ -134,10 +136,11 @@ def multiset_digest(rows, col_types=None):
 
 def load_audit_pg_sql():
     """Load the PL/pgSQL DO block from audit_pg.sql without psql metacommands."""
-    text = AUDIT_PG_SQL.read_text()
+    audit_path = LOCAL_AUDIT_PG_SQL if LOCAL_AUDIT_PG_SQL.is_file() else FALLBACK_AUDIT_PG_SQL
+    text = audit_path.read_text()
     match = re.search(r"(DO\s+\$swg_int32_audit\$.*?\$swg_int32_audit\$;)", text, re.S)
     if not match:
-        raise ValueError(f"Could not locate audit DO block in {AUDIT_PG_SQL}")
+        raise ValueError(f"Could not locate audit DO block in {audit_path}")
     return match.group(1)
 
 
