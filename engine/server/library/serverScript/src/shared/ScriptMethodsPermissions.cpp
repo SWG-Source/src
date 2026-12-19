@@ -13,7 +13,7 @@
 #include "serverGame/CellObject.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
-#include "serverGame/PlayerObject.h"
+#include "serverGame/Client.h"
 #include "sharedNetworkMessages/MessageQueueGenericValueType.h"
 #include "sharedNetworkMessages/UpdateCellPermissionMessage.h"
 
@@ -66,7 +66,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_permissionsMakePublic", "(J)V", permissionsMakePublic),
 	JF("_permissionsMakePrivate", "(J)V", permissionsMakePrivate),
 	JF("_expelFromBuilding", "(J)V", expelFromBuilding),
-	//JF("_sendDirtyCellPermissionsUpdateToClient", "(JJZ)V", sendDirtyCellPermissionsUpdateToClient),
+	JF("_sendDirtyCellPermissionsUpdateToClient", "(JJZ)V", sendDirtyCellPermissionsUpdateToClient),
 };
 
 	return JavaLibrary::registerNatives(NATIVES, sizeof(NATIVES)/sizeof(NATIVES[0]));
@@ -462,22 +462,19 @@ void JNICALL ScriptMethodsPermissionsNamespace::sendDirtyCellPermissionsUpdateTo
 (JNIEnv *env, jobject self, jlong cell, jlong player, jboolean isAllowed)
 {
 
-    PlayerObject *playerObject = nullptr;
-    if (!JavaLibrary::getObject(player, playerObject))
-    {
-        WARNING(true, ("JavaLibrary::sendDirtyCellPermissionsUpdateToClient:  bad player object"));
-        return;
-    }
+	// Door scripts pass the player's creature ID. Delayed updates can outlive
+	// the connection or the cell, so resolve both before sending.
+	CreatureObject *creature = nullptr;
+	CellObject *room = nullptr;
+	if (!JavaLibrary::getObject(player, creature) || !JavaLibrary::getObject(cell, room))
+		return;
 
-    ServerObject *serverObj = nullptr;
-    if (!JavaLibrary::getObject(cell, serverObj)) {
-        WARNING(true, ("JavaLibrary::sendDirtyCellPermissionsUpdateToClient:  bad cell object"));
-    }
+	Client * const client = creature->getClient();
+	if (!client)
+		return;
 
-    auto *cellObj = dynamic_cast<CellObject*>(serverObj);
-    UpdateCellPermissionMessage const message(cellObj->getNetworkId(), isAllowed);
-    playerObject->getClient()->send(message, true);
-
+	UpdateCellPermissionMessage const message(room->getNetworkId(), isAllowed != JNI_FALSE);
+	client->send(message, true);
 }
 
 // ======================================================================
