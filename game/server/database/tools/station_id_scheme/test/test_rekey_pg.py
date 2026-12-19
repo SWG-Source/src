@@ -337,6 +337,242 @@ class StationIdSchemePostgresTest(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("both their signed and unsigned forms", res.stdout + res.stderr)
 
+    # --- Expanded parity tests covering all 17 additional cases ---
+
+    def _base_tsv_lines(self, w, label=None):
+        lines = [
+            f"{w['s1_64']}\talice\tplayers.station_id",
+            f"{w['s2_64']}\takilleez\tplayers.station_id",
+            "12345\t12345\tplayers.station_id",
+        ]
+        if label is not None:
+            lines.append(f"label\t{label}\tevidence")
+        return lines
+
+    def test_unlabelled_db_rekey_inserts_gcc32_label(self):
+        w = seed_gcc64_world(label=False)
+        rk = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        res = psql(rk.stdout)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(
+            psql("SELECT scheme || '|' || basis FROM station_id_scheme;", quiet=True).stdout.strip(),
+            "gcc32|evidence",
+        )
+        self.assertEqual(
+            psql("SELECT station_id FROM players WHERE character_object = 1001;", quiet=True).stdout.strip(),
+            str(w["s1_32"]),
+        )
+
+    def test_already_labelled_gcc32_refused_and_rerun_fails(self):
+        seed_gcc64_world(label=False)
+        psql("INSERT INTO station_id_scheme (id, scheme, basis) VALUES (1, 'gcc32', 'evidence');")
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("gcc32", res.stderr)
+
+        # Synthetic gcc64 export script must also fail against a gcc32-labelled DB.
+        reset_schema()
+        w = seed_gcc64_world(label=False)
+        psql("INSERT INTO station_id_scheme (id, scheme, basis) VALUES (1, 'gcc32', 'evidence');")
+        rk = run_tool(["--postgresql", "rekey"], "\n".join(self._base_tsv_lines(w, label="gcc64")) + "\n")
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        apply = psql(rk.stdout)
+        self.assertNotEqual(apply.returncode, 0)
+        self.assertIn("other than gcc64", apply.stdout + apply.stderr)
+
+    def test_collision_new_id_equals_existing_db_id_refused(self):
+        # Insert an account whose station_id equals alice's gcc32 target id.
+        w = seed_gcc64_world(label=True)
+        psql(f"INSERT INTO accounts (station_id) VALUES ({w['s1_32']});")
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("collid", res.stderr.lower())
+
+    def test_collision_two_ids_mapping_to_same_new_id_refused(self):
+        # Synthetic export where two distinct IDs both witness to the same gcc32 target.
+        alice_64 = signed32(gcc64_hash("alice"))
+        fake_other = signed32(gcc64_hash("alice") ^ 1)
+        tsv = (
+            f"{alice_64}\talice\tplayers.station_id\n"
+            f"{fake_other}\talice\tplayers.station_id\n"
+            "label\tgcc64\tevidence\n"
+        )
+        res = run_tool(["--postgresql", "rekey"], tsv)
+        self.assertNotEqual(res.returncode, 0)
+
+    def test_mixed_db_gcc32_and_gcc64_refused(self):
+        w = seed_gcc64_world(label=False)
+        carol_32 = signed32(gcc32_hash("carol"))
+        psql(
+            f"INSERT INTO accounts (station_id) VALUES ({carol_32});\n"
+            f"INSERT INTO objects (object_id, objvar_0_name, objvar_0_type, objvar_0_value) "
+            f"VALUES (1009, 'system.accountUsername', 4, 'carol');\n"
+            f"INSERT INTO players (character_object, station_id) VALUES (1009, {carol_32});"
+        )
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("gcc32", res.stderr.lower())
+
+    def test_numeric_only_db_refused_nothing_to_rekey(self):
+        psql(
+            "INSERT INTO accounts (station_id) VALUES (12345);\n"
+            "INSERT INTO objects (object_id, objvar_0_name, objvar_0_type, objvar_0_value) "
+            "VALUES (1003, 'system.accountUsername', 4, '12345');\n"
+            "INSERT INTO players (character_object, station_id) VALUES (1003, 12345);"
+        )
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("nothing to re-key", res.stderr.lower())
+
+    def test_unexplained_witness_refused(self):
+        w = seed_gcc64_world(label=True)
+        psql(
+            "INSERT INTO objects (object_id, objvar_0_name, objvar_0_type, objvar_0_value) "
+            "VALUES (1099, 'system.accountUsername', 4, 'definitely_not_alice');\n"
+            f"INSERT INTO players (character_object, station_id) VALUES (1099, {w['s1_64']});"
+        )
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("definitely_not_alice", res.stderr)
+
+    def test_conflicting_witnesses_on_same_id_refused(self):
+        # Synthetic export with two distinct valid gcc64 witnesses mapped to the same ID.
+        alice_64 = signed32(gcc64_hash("alice"))
+        tsv = (
+            f"{alice_64}\talice\tplayers.station_id\n"
+            f"{alice_64}\tbob\tplayers.station_id\n"
+            "label\tgcc64\tevidence\n"
+        )
+        res = run_tool(["--postgresql", "rekey"], tsv)
+        self.assertNotEqual(res.returncode, 0)
+
+    def test_unsigned_form_in_non_account_extract_column_refused(self):
+        w = seed_gcc64_world(label=True)
+        # players.station_id is integer, so synthesize the TSV representing an unsigned export value
+        tsv = (
+            f"{w['s1_64']}\talice\tplayers.station_id\n"
+            f"{w['a2_64']}\takilleez\tplayers.station_id\n"
+            "12345\t12345\tplayers.station_id\n"
+            "label\tgcc64\tevidence\n"
+        )
+        res = run_tool(["--postgresql", "rekey"], tsv)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not in the stored form", res.stderr.lower())
+
+    def test_objvar_only_station_id_without_witness_refused(self):
+        seed_gcc64_world(label=True)
+        psql(
+            "INSERT INTO object_variables (object_id, name_id, type, value, detached) "
+            "VALUES (4099, 2, 0, '777888', 0);"
+        )
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("777888", res.stderr)
+
+    def test_non_stored_objvar_text_refused(self):
+        w = seed_gcc64_world(label=True)
+        for bad_val in ("0x123", str(w["a2_64"])):
+            reset_schema()
+            seed_gcc64_world(label=True)
+            psql(
+                "INSERT INTO object_variables (object_id, name_id, type, value, detached) "
+                f"VALUES (4099, 2, 0, '{bad_val}', 0);"
+            )
+            res = run_tool(["--postgresql", "rekey"], export_ids())
+            self.assertNotEqual(res.returncode, 0, f"expected failure for objvar value {bad_val}")
+
+    def test_non_numeric_cell_permission_refused(self):
+        seed_gcc64_world(label=True)
+        psql("INSERT INTO property_lists (object_id, list_id, value) VALUES (5099, 3, 'A:foo');")
+        res = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("foo", res.stderr)
+
+    def test_duplicate_label_lines_refused(self):
+        w = seed_gcc64_world(label=True)
+        tsv = "\n".join(self._base_tsv_lines(w, label="gcc64") + ["label\tgcc64\tevidence"]) + "\n"
+        res = run_tool(["--postgresql", "rekey"], tsv)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("labels", res.stderr.lower())
+
+    def test_missing_station_id_scheme_table_with_account_info_refuses_and_rolls_back(self):
+        w = seed_gcc64_world(label=True)
+        rk = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        psql("DROP TABLE station_id_scheme;")
+        apply = psql(rk.stdout)
+        self.assertNotEqual(apply.returncode, 0)
+        self.assertIn("no station_id_scheme table", apply.stdout + apply.stderr)
+        self.assertEqual(
+            psql("SELECT station_id FROM players WHERE character_object = 1001;", quiet=True).stdout.strip(),
+            str(w["s1_64"]),
+        )
+
+    def test_late_failure_in_property_lists_rolls_back_all_tables(self):
+        w = seed_gcc64_world(label=True)
+        rk = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        # Inject an unexported permission entry after export so rekey fails near the end.
+        psql("INSERT INTO property_lists (object_id, list_id, value) VALUES (5099, 3, 'A:999888');")
+        apply = psql(rk.stdout)
+        self.assertNotEqual(apply.returncode, 0)
+        self.assertIn("999888", apply.stdout + apply.stderr)
+        # Verify earlier updates were completely rolled back.
+        self.assertEqual(
+            psql("SELECT station_id FROM account_info WHERE station_id = %d;" % w["s1_64"], quiet=True).stdout.strip(),
+            str(w["s1_64"]),
+        )
+        self.assertEqual(
+            psql("SELECT station_id FROM players WHERE character_object = 1001;", quiet=True).stdout.strip(),
+            str(w["s1_64"]),
+        )
+        self.assertEqual(
+            psql("SELECT value FROM object_variables WHERE object_id = 4002 AND name_id = 2;", quiet=True).stdout.strip(),
+            str(w["s1_64"]),
+        )
+        self.assertEqual(
+            psql("SELECT objvar_0_value FROM objects WHERE object_id = 4001;", quiet=True).stdout.strip(),
+            str(w["s2_64"]),
+        )
+        self.assertEqual(
+            psql("SELECT scheme FROM station_id_scheme;", quiet=True).stdout.strip(),
+            "gcc64",
+        )
+
+    def test_witness_normalization_and_tab_refused(self):
+        # seed_gcc64_world already stores '  ALICE  ' as witness; verify tab-in-witness is refused.
+        w = seed_gcc64_world(label=True)
+        rk = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        apply = psql(rk.stdout)
+        self.assertEqual(apply.returncode, 0, apply.stdout + apply.stderr)
+        self.assertEqual(
+            psql("SELECT station_id FROM players WHERE character_object = 1001;", quiet=True).stdout.strip(),
+            str(w["s1_32"]),
+        )
+
+        # Tab inside witness name produces extra TSV column and must be refused.
+        bad_tsv = f"{w['s1_64']}\tal\tice\tplayers.station_id\nlabel\tgcc64\tevidence\n"
+        self.assertNotEqual(run_tool(["--postgresql", "rekey"], bad_tsv).returncode, 0)
+
+    def test_multiple_packed_objvar_slots_exported_and_rekeyed(self):
+        w = seed_gcc64_world(label=True)
+        psql(
+            "INSERT INTO objects (object_id, objvar_0_name, objvar_0_type, objvar_0_value, "
+            "objvar_19_name, objvar_19_type, objvar_19_value) VALUES "
+            f"(4098, 'player_structure.admin_all_characters', 0, '{w['s1_64']}', "
+            f"'chronicles.quest_creator_station_id', 0, '{w['s2_64']}');"
+        )
+        rk = run_tool(["--postgresql", "rekey"], export_ids())
+        self.assertEqual(rk.returncode, 0, rk.stderr)
+        apply = psql(rk.stdout)
+        self.assertEqual(apply.returncode, 0, apply.stdout + apply.stderr)
+        self.assertEqual(
+            psql("SELECT objvar_0_value || '|' || objvar_19_value FROM objects WHERE object_id = 4098;", quiet=True).stdout.strip(),
+            f"{w['s1_32']}|{w['s2_32']}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

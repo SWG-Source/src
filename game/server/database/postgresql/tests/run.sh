@@ -51,8 +51,12 @@ expect_rejection 'Integer audit failed' bash -c '
 [[ $("${query[@]}" -c "select count(*) from objects where object_id = 770099901") == 0 ]]
 python3 objects.py | "${query[@]}"
 "${query[@]}" -f roundtrip.sql
+"${query[@]}" -f queries.sql
 "${query[@]}" -f maintenance.sql
 python3 concurrency.py
+if command -v g++ >/dev/null 2>&1; then
+    python3 run_cpp_tests.py
+fi
 before=$("${query[@]}" -c "select max(start_id) from free_object_ids")
 # Rehearse an upgrade with existing account IDs and non-default limits.
 "${query[@]}" -c "update station_id_scheme set scheme='gcc64', basis='asserted'"

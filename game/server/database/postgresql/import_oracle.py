@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 
 try:
@@ -59,10 +60,26 @@ def _normalize_decimal_text(value):
     return text
 
 
-def canonicalize_value(value):
+def canonicalize_value(value, pg_type=None):
     """Canonical byte representation for Oracle-vs-PostgreSQL multiset checks."""
     if value is None:
         return b"N"
+    if pg_type == "float8":
+        f = float(value)
+        if math.isnan(f):
+            return b"FNaN"
+        if f == 0.0:
+            f = 0.0
+        return b"F" + struct.pack("!d", f)
+    if pg_type == "float4":
+        f = float(value)
+        if math.isnan(f):
+            return b"fNaN"
+        if f == 0.0:
+            f = 0.0
+        return b"f" + struct.pack("!f", f)
+    if pg_type == "bpchar" and isinstance(value, str):
+        value = value.rstrip(" ")
     if isinstance(value, str):
         if value == "":
             # Oracle stores empty strings as NULL.
@@ -95,21 +112,22 @@ def canonicalize_value(value):
     return b"U" + str(len(encoded)).encode("ascii") + b":" + encoded
 
 
-def row_digest_int(row):
+def row_digest_int(row, col_types=None):
     hasher = hashlib.sha256()
     hasher.update(str(len(row)).encode("ascii") + b"|")
-    for value in row:
-        token = canonicalize_value(value)
+    for idx, value in enumerate(row):
+        pg_type = col_types[idx] if col_types is not None else None
+        token = canonicalize_value(value, pg_type=pg_type)
         hasher.update(str(len(token)).encode("ascii") + b":" + token + b";")
     return int.from_bytes(hasher.digest(), "big")
 
 
-def multiset_digest(rows):
+def multiset_digest(rows, col_types=None):
     """Order-independent, multiplicity-sensitive (count, sha256-sum-mod-2^256)."""
     count = 0
     total = 0
     for row in rows:
-        total = (total + row_digest_int(row)) % MULTISET_MODULUS
+        total = (total + row_digest_int(row, col_types=col_types)) % MULTISET_MODULUS
         count += 1
     return count, f"{total:064x}"
 
@@ -138,6 +156,23 @@ def check_depleted_timestamps(source):
             "0xFFFFFFFF instead of -1; see update 273 / SWG-Source/src#53). "
             "Normalize those rows on Oracle before importing."
         )
+
+
+def column_types(target):
+    """Return ordered PostgreSQL pg_type.typname list for each public table."""
+    types_by_table = defaultdict(list)
+    target.execute("""
+        select c.relname, t.typname
+        from pg_class c
+        join pg_attribute a on c.oid = a.attrelid
+        join pg_type t on t.oid = a.atttypid
+        where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+          and a.attnum > 0 and not a.attisdropped
+        order by c.relname, a.attnum
+    """)
+    for table, typname in target:
+        types_by_table[table].append(typname)
+    return types_by_table
 
 
 def tables(source, target):
@@ -242,15 +277,15 @@ def verify_sequences(target, expected_sequences):
             )
 
 
-def verify_table_values(source, target, table, columns):
+def verify_table_values(source, target, table, columns, col_types=None):
     oracle_projection = ", ".join(f'"{c.upper()}"' for c in columns)
     source.execute(f'SELECT {oracle_projection} FROM "{table.upper()}"')
-    oracle_count, oracle_digest = multiset_digest(source)
+    oracle_count, oracle_digest = multiset_digest(source, col_types=col_types)
 
     pg_name = sql.Identifier("public", table)
     pg_fields = sql.SQL(", ").join(map(sql.Identifier, columns))
     target.execute(sql.SQL("SELECT {} FROM {}").format(pg_fields, pg_name))
-    pg_count, pg_digest = multiset_digest(target)
+    pg_count, pg_digest = multiset_digest(target, col_types=col_types)
 
     if (oracle_count, oracle_digest) != (pg_count, pg_digest):
         raise ValueError(
@@ -301,9 +336,12 @@ def migrate(oracle, postgres, verify=False):
         expected_sequences = restore_sequences(source, target)
         validate(target)
         if verify:
+            col_types_map = column_types(target)
             verified_rows = 0
             for table, columns in copied:
-                verified_rows += verify_table_values(source, target, table, columns)
+                verified_rows += verify_table_values(
+                    source, target, table, columns, col_types=col_types_map.get(table)
+                )
             verify_sequences(target, expected_sequences)
             print(f"Verified multiset checksums for {verified_rows} rows across {count} tables and {len(expected_sequences)} sequences.", flush=True)
         return count, rows
