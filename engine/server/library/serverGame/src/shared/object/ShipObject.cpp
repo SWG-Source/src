@@ -1503,7 +1503,7 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 		float const timeToLive = projectileTimeToLive - deltaTime;
 		if (timeToLive > 0.0f)
-			ProjectileManager::create(gunnerClient, *this, weaponIndex, projectileIndex, targetedComponent, deltaTime, serverTransform_p, 10.f, projectileSpeed, timeToLive, fromAutoTurret);
+			ProjectileManager::create(gunnerClient, *this, weaponIndex, projectileIndex, targetedComponent, deltaTime, serverTransform_p, 10.f, projectileSpeed, timeToLive, fromAutoTurret, syncStampLong);
 	}
 
 	//-- deduct the energy and ammo used

@@ -77,6 +77,7 @@
 #include "serverNetworkMessages/UnloadObjectMessage.h"
 #include "serverPathfinding/ServerPathfindingConstants.h"
 #include "serverScript/GameScriptObject.h"
+#include "sharedFoundation/ConfigFile.h"
 #include "serverScript/ScriptParameters.h"
 #include "serverUtility/ChatLogManager.h"
 #include "serverUtility/ServerClock.h"
@@ -2549,6 +2550,16 @@ void ServerObject::seeCombatSpam (const MessageQueueCombatSpam & spamMsg)
 			MessageQueueCombatSpam * const msg = new MessageQueueCombatSpam (spamMsg);
 			Controller *const controller = NON_NULL (getController());
 			controller->appendMessage(CM_combatSpam, 0, msg, GameControllerMessageFlags::SEND | GameControllerMessageFlags::RELIABLE | GameControllerMessageFlags::DEST_AUTH_CLIENT);
+			if (spamMsg.m_attacker == getNetworkId() && spamMsg.m_defender.isValid() &&
+				ConfigFile::getKeyBool("GameServer", "atmosphericBaseTurretReturnFireDiagnostics", false))
+			{
+				Object const * const target = NetworkIdManager::getObjectById(spamMsg.m_defender);
+				ServerObject const * const serverTarget = target ? target->asServerObject() : nullptr;
+				GameScriptObject const * const scripts = serverTarget ? serverTarget->getScriptObject() : nullptr;
+				if (scripts && (scripts->hasScript("systems.gcw.gcw_atmospheric_target") || scripts->hasScript("systems.gcw.gcw_turret")))
+					REPORT_LOG(true, ("GCW_CHAT_QUEUED shooter=%s target=%s type=%d\n", getNetworkId().getValueString().c_str(),
+						spamMsg.m_defender.getValueString().c_str(), static_cast<int>(spamMsg.m_spamType)));
+			}
 		}
 	}
 }
@@ -3456,6 +3467,13 @@ void ServerObject::sendToClientsInUpdateRange(const GameNetworkMessage & message
 		}
 	}
 
+	// Visibility for an invasion patrol extends beyond the normal movement
+	// tiers. Keep its world transforms current for existing airborne observers.
+	static uint32_t const transformCrc = MessageDispatch::MessageBase::makeMessageTypeFromString("UpdateTransformMessage");
+	bool const patrolTransform = !reliable && !clients.empty() && message.getType() == transformCrc &&
+		!ServerWorld::isSpaceScene() && getParentCell() == CellProperty::getWorldCellProperty() &&
+		asCreatureObject() && (getObjVars().hasItem("atmosphericPatrol.soldier") || getObjVars().hasItem("atmosphericPatrol.walker"));
+
 	for (i = clients.begin(); i != clients.end(); ++i)
 	{
 		// build connection list
@@ -3479,9 +3497,11 @@ void ServerObject::sendToClientsInUpdateRange(const GameNetworkMessage & message
 					|| (obj->getPosition_w().magnitudeBetweenSquared(getPosition_w()) > minDistanceSquared)
 					|| (!CellProperty::areAdjacent(getParentCell(), obj->getParentCell())))
 				{
-					// Throw out this un-reliable packet due to distance
-
-					continue;
+					ShipObject const * const ship = patrolTransform ? ShipObject::getContainingShipObject(obj) : nullptr;
+					if (!ship || !ship->isPlayerShip() || !ship->isInWorld() ||
+						!ship->getObjVars().hasItem("atmosphericFlight.active") ||
+						ship->getPosition_w().magnitudeBetweenSquared(getPosition_w()) > 512.f * 512.f)
+						continue;
 				}
 			}
 		}

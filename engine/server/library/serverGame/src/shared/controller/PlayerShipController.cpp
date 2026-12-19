@@ -11,7 +11,12 @@
 #include "serverGame/PlayerShipController.h"
 
 #include "serverGame/AiShipBehaviorDock.h"
+#include "serverGame/Chat.h"
 #include "serverGame/ConfigServerGame.h"
+#include "serverGame/Region.h"
+#include "serverGame/RegionMaster.h"
+#include "serverGame/ServerWorld.h"
+#include "sharedTerrain/TerrainObject.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/PlayerShipTurretTargetingSystem.h"
 #include "serverGame/ServerShipObjectInterface.h"
@@ -32,6 +37,8 @@
 #include "sharedNetworkMessages/MessageQueueSpaceMiningSellResource.h"
 #include "sharedNetworkMessages/MessageQueueTeleportAck.h"
 #include "sharedNetworkMessages/ShipUpdateTransformCollisionMessage.h"
+#include "sharedNetworkMessages/MessageQueueUpdateShipOnCollision.h"
+#include "sharedCollision/CollisionProperty.h"
 #include "sharedNetworkMessages/ShipUpdateTransformMessage.h"
 #include "sharedObject/AlterResult.h"
 #include "sharedObject/NetworkIdManager.h"
@@ -50,6 +57,66 @@ namespace PlayerShipControllerNamespace
 	void remove();
 
 	float const s_targetedByAiExpireTime = 20.0f;
+
+	// Match atmospheric_flight.isBattlefieldLocation, including legacy typed regions.
+	bool overflightCorrection(ShipObject const & ship, Vector & position, bool & restuss)
+	{
+		static Unicode::String const prefix = Unicode::narrowToWide("pvp_battlefield_");
+		RegionMaster::RegionVector areas;
+		RegionMaster::getRegionsAtPoint(ServerWorld::getSceneId(), position.x, position.z, areas);
+		static Unicode::String const restussName = Unicode::narrowToWide("restuss_event_pvp_region");
+		float floorHeight = 0.f;
+		for (Region const * area : areas)
+		{
+			if (!area)
+				continue;
+			if (area->getPvp() == RegionNamespace::RP_pvpBattlefield ||
+				area->getPvp() == RegionNamespace::RP_pveBattlefield ||
+				area->getName().compare(0, prefix.size(), prefix) == 0)
+			{
+				restuss = false;
+				floorHeight = 500.f;
+				break;
+			}
+		}
+
+		// Only the flight floor extends beyond the active 400 m ground PvP region.
+		// Look up its current center even when the ship is outside the region itself.
+		if (floorHeight == 0.f && ServerWorld::getSceneId() == "rori")
+		{
+			Region const * const region = RegionMaster::getRegionByName(ServerWorld::getSceneId(), restussName);
+			if (!region)
+				return false;
+			Vector const center = region->getCenter();
+			float const dx = position.x - center.x;
+			float const dz = position.z - center.z;
+			float const flightRadius = 700.f;
+			if (dx * dx + dz * dz > flightRadius * flightRadius)
+				return false;
+
+			uint32 const faction = ship.getSpaceFaction();
+			CreatureObject const * const pilot = ship.getPilot();
+			if (pilot && pilot->getPvpType() == PvpType_Declared && pilot->getPvpFaction() == faction &&
+				ship.getPvpType() == PvpType_Declared && ship.getObjVars().hasItem("spaceFaction.overt") &&
+				(faction == 370444368u || faction == static_cast<uint32>(-615855020)))
+				return false;
+			restuss = true;
+			// Keep a margin over the 500 m ship-to-ground range, retaining the size rule.
+			float const minimumAltitude = 550.f;
+			CollisionProperty const * const collision = ship.getCollisionProperty();
+			floorHeight = collision ? std::max(minimumAltitude, 2.f * collision->getBoundingSphere_l().getRadius()) : minimumAltitude;
+		}
+		if (floorHeight == 0.f)
+			return false;
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		float height = 0.f;
+		if (!terrain || !terrain->getHeight(position, height) || position.y >= height + floorHeight)
+			return false;
+
+		// Give the pilot some clearance to level off instead of snapping on every frame.
+		position.y = height + floorHeight + 25.f;
+		return true;
+	}
 
 	int syncStampLongDeltaTime(uint32 stamp1, uint32 stamp2)
 	{
@@ -413,6 +480,30 @@ float PlayerShipController::realAlter(float const elapsedTime)
 		//-- Update flight model
 		ServerShipObjectInterface const serverShipObjectInterface(owner);
 		m_shipDynamicsModel->model(elapsedTime, m_yawPosition, m_pitchPosition, m_rollPosition, m_throttlePosition, serverShipObjectInterface);
+
+		// Correct the final model position, including extrapolation between pilot updates.
+		if (getAuthoritative() && !ServerWorld::isSpaceScene() && owner->isPlayerShip() &&
+			owner->getObjVars().hasItem("atmosphericFlight.active") && !isTeleporting())
+		{
+			Transform corrected = m_shipDynamicsModel->getTransform();
+			Vector position = corrected.getPosition_p();
+			bool restuss = false;
+			if (overflightCorrection(*owner, position, restuss))
+			{
+				corrected.setPosition_p(position);
+				m_shipDynamicsModel->makeStationary();
+				m_throttlePosition = 0.f;
+				teleport(corrected, nullptr);
+				CreatureObject const * const pilot = owner->getPilot();
+				if (pilot)
+					Chat::sendSystemMessage(*pilot, Unicode::narrowToWide(restuss ? "Restuss airspace (700 m radius). Stay at least 550 m above terrain. Low flight requires matching Special Forces status for pilot and ship." : "Battlefield airspace. Stay at least 500 m above terrain."), Unicode::emptyString);
+				if (restuss && ConfigServerGame::getAtmosphericFlightCollisionDamageEnabled())
+				{
+					MessageQueueUpdateShipOnCollision const impact(Vector::zero, Vector::zero, 1.f);
+					ShipController::handleMessage(CM_updateShipOnCollision, 0.f, &impact, 0);
+				}
+			}
+		}
 
 		//-- Update the server position based on the model
 		owner->setTransform_o2p(m_shipDynamicsModel->getTransform());

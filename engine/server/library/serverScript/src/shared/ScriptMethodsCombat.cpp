@@ -19,6 +19,7 @@
 #include "serverGame/PlayerObject.h"
 #include "serverGame/PvpInternal.h"
 #include "serverGame/ServerWorld.h"
+#include "serverGame/ShipObject.h"
 #include "serverGame/WeaponObject.h"
 #include "serverScript/GameScriptObject.h"
 #include "serverScript/ScriptParameters.h"
@@ -100,6 +101,8 @@ namespace ScriptMethodsCombatNamespace
 	jboolean     JNICALL getWeaponData(JNIEnv *env, jobject self, jlong weapon, jobject weaponData);
 	jboolean     JNICALL doDamage(JNIEnv *env, jobject self, jlong attacker, jlong defender, jlong weapon, jint damage, jint hitLocation);
 	jboolean     JNICALL applyAtmosphericRatDamage(JNIEnv *env, jobject self, jlong attacker, jlong defender, jint damage);
+	jboolean     JNICALL applyAtmosphericPatrolDamage(JNIEnv *env, jobject self, jlong ship, jlong attacker, jlong defender, jint damage);
+	jboolean     JNICALL applyAtmosphericObjectiveDamage(JNIEnv *env, jobject self, jlong ship, jlong attacker, jlong defender, jint damage);
 	jboolean     JNICALL doDamageNoWeapon(JNIEnv *env, jobject self, jlong attacker, jlong defender, jint damage, jint hitLocation);
 	jboolean     JNICALL doCombatResults(JNIEnv *env, jobject self, jstring animationId, jobject attackerResult, jobjectArray defenderResult);
 	jboolean     JNICALL callDefenderCombatAction(JNIEnv *env, jobject self, jlongArray defenders, jintArray results, jlong attacker, jlong weapon);
@@ -178,6 +181,8 @@ const JNINativeMethod NATIVES[] = {
 	JF("__getWeaponData", "(JLscript/combat_engine$weapon_data;)Z", getWeaponData),
 	JF("__doDamage", "(JJJII)Z", doDamage),
 	JF("__applyAtmosphericRatDamage", "(JJI)Z", applyAtmosphericRatDamage),
+	JF("__applyAtmosphericPatrolDamage", "(JJJI)Z", applyAtmosphericPatrolDamage),
+	JF("__applyAtmosphericObjectiveDamage", "(JJJI)Z", applyAtmosphericObjectiveDamage),
 	JF("__doDamageNoWeapon", "(JJII)Z", doDamageNoWeapon),
 	JF("doCombatResults", "(Ljava/lang/String;Lscript/base_class$attacker_results;[Lscript/base_class$defender_results;)Z", doCombatResults),
 	JF("_callDefenderCombatAction", "([J[IJJ)Z", callDefenderCombatAction),
@@ -1623,9 +1628,80 @@ jboolean JNICALL ScriptMethodsCombatNamespace::doDamage(JNIEnv *env, jobject sel
  *
  * @return JNI_TRUE on success, JNI_FALSE on error
  */
-// Rat practice has already validated ship, gun, PvP, range and collision in the
-// script/native projectile path. Apply only this hit synchronously so its scoped
-// shooter attribution remains available throughout damage and death callbacks.
+// Dispatch synchronously through normal creature or vehicle damage and death callbacks.
+static void applyAtmosphericHealthHit(CreatureObject const & attacker, TangibleObject & defender, jint damage)
+{
+	CombatEngineData::DamageData hit;
+	hit.attackerId = attacker.getNetworkId();
+	hit.hitLocationIndex = 0;
+	hit.damage.push_back(AttribMod::AttribMod());
+	AttribMod::AttribMod & health = hit.damage.back();
+	// Same health-pool modifier as CombatEngine::computeCreatureDamage.
+	health.tag = 0;
+	health.attrib = Attributes::Health;
+	health.value = -damage;
+	health.attack = 0.0f;
+	health.sustain = 0.0f;
+	health.decay = ServerWeaponObjectTemplate::AMDS_pool;
+	health.flags = AttribMod::AMF_directDamage;
+	defender.applyDamage(hit);
+}
+
+jboolean JNICALL ScriptMethodsCombatNamespace::applyAtmosphericPatrolDamage(JNIEnv *env, jobject self, jlong shipId, jlong attackerId, jlong defenderId, jint damage)
+{
+	UNREF(self);
+	ShipObject * ship = nullptr;
+	CreatureObject * attacker = nullptr;
+	CreatureObject * defender = nullptr;
+	// The event script validates the session, pilot, gunner, faction, speed and line of sight.
+	if (damage <= 0 || ServerWorld::isSpaceScene() || !ConfigServerGame::getAtmosphericFlightPvpEnabled() ||
+		!JavaLibrary::getObject(shipId, ship) || !JavaLibrary::getObject(attackerId, attacker) ||
+		!JavaLibrary::getObject(defenderId, defender) || !attacker->isPlayerControlled() ||
+		ShipObject::getContainingShipObject(attacker) != ship || !ship->isPlayerShip() ||
+		!ship->getObjVars().hasItem("atmosphericFlight.active") || !defender->isAuthoritative() ||
+		!defender->isInWorld() || !defender->isInWorldCell() || defender->isPlayerControlled() ||
+		defender->isDead() || defender->isIncapacitated() || defender->isInvulnerable() ||
+		defender->getMasterId() != NetworkId::cms_invalid || PvpInternal::isPet(*defender) ||
+		defender->getObjVars().hasItem("storytellerid") || !defender->hasCondition(0x40000000) ||
+		(!defender->getObjVars().hasItem("atmosphericPatrol.walker") &&
+		 !defender->getObjVars().hasItem("atmosphericPatrol.soldier")) ||
+		!defender->getScriptObject()->hasScript("systems.gcw.gcw_atmospheric_target"))
+		return JNI_FALSE;
+
+	applyAtmosphericHealthHit(*attacker, *defender, damage);
+	return JNI_TRUE;
+}
+
+jboolean JNICALL ScriptMethodsCombatNamespace::applyAtmosphericObjectiveDamage(JNIEnv *env, jobject self, jlong shipId, jlong attackerId, jlong defenderId, jint damage)
+{
+	UNREF(self);
+	ShipObject * ship = nullptr;
+	CreatureObject * attacker = nullptr;
+	TangibleObject * defender = nullptr;
+	// The event script verifies session, PvP, weapon, speed, range and line of sight.
+	if (damage <= 0 || ServerWorld::isSpaceScene() || !ConfigServerGame::getAtmosphericFlightPvpEnabled() ||
+		!JavaLibrary::getObject(shipId, ship) || !JavaLibrary::getObject(attackerId, attacker) ||
+		!JavaLibrary::getObject(defenderId, defender) || !attacker->isPlayerControlled() ||
+		ShipObject::getContainingShipObject(attacker) != ship || !ship->isPlayerShip() ||
+		!ship->getObjVars().hasItem("atmosphericFlight.active") || !defender->isAuthoritative() ||
+		!defender->isInWorld() || !defender->isInWorldCell() || defender->asCreatureObject() ||
+		defender->isDisabled() || defender->isInvulnerable() || !defender->hasCondition(0x40000000) ||
+		!defender->getScriptObject()->hasScript("systems.gcw.gcw_atmospheric_target"))
+		return JNI_FALSE;
+
+	std::string const name(defender->getObjectTemplateName());
+	std::string const rebel("object/tangible/destructible/gcw_rebel_");
+	std::string const imperial("object/tangible/destructible/gcw_imperial_");
+	std::string const suffix = name.compare(0, rebel.size(), rebel) == 0 ? name.substr(rebel.size()) :
+		name.compare(0, imperial.size(), imperial) == 0 ? name.substr(imperial.size()) : "";
+	if (suffix != "vehicle.iff" && suffix != "vehicle_boss.iff" && suffix != "tower.iff" && suffix != "barricade.iff")
+		return JNI_FALSE;
+
+	// Apply immediately, preserving native damage and disable callbacks with the shooter as source.
+	applyAtmosphericHealthHit(*attacker, *defender, damage);
+	return JNI_TRUE;
+}
+
 jboolean JNICALL ScriptMethodsCombatNamespace::applyAtmosphericRatDamage(JNIEnv *env, jobject self, jlong attackerId, jlong defenderId, jint damage)
 {
 	UNREF(self);
@@ -1640,20 +1716,7 @@ jboolean JNICALL ScriptMethodsCombatNamespace::applyAtmosphericRatDamage(JNIEnv 
 		defender->getObjVars().hasItem("storytellerid"))
 		return JNI_FALSE;
 
-	CombatEngineData::DamageData hit;
-	hit.attackerId = attacker->getNetworkId();
-	hit.hitLocationIndex = 0;
-	hit.damage.push_back(AttribMod::AttribMod());
-	AttribMod::AttribMod & health = hit.damage.back();
-	// Same health-pool modifier as CombatEngine::computeCreatureDamage.
-	health.tag = 0;
-	health.attrib = Attributes::Health;
-	health.value = -damage;
-	health.attack = 0.0f;
-	health.sustain = 0.0f;
-	health.decay = ServerWeaponObjectTemplate::AMDS_pool;
-	health.flags = AttribMod::AMF_directDamage;
-	static_cast<TangibleObject *>(defender)->applyDamage(hit);
+	applyAtmosphericHealthHit(*attacker, *defender, damage);
 	return JNI_TRUE;
 }
 

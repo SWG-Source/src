@@ -108,8 +108,10 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId) :
+		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId, uint32 syncStampLong) :
 			m_diagnostic(false),
+			m_patrolTrace(false),
+			m_syncStampLong(syncStampLong),
 			m_diagnosticDepthReported(false),
 			m_owner(&owner),
 			m_selectedRatId(selectedRatId),
@@ -127,6 +129,26 @@ namespace ProjectileManagerNamespace
 		{
 
 			m_diagnostic = ConfigFile::getKeyBool("GameServer", "atmosphericRatDiagnostics", false) && getSelectedPracticeRat();
+			if (!fromAutoTurret && !ServerWorld::isSpaceScene() && owner.isPlayerShip() &&
+				ConfigFile::getKeyBool("GameServer", "atmosphericPatrolDiagnostics", false) &&
+				owner.getObjVars().hasItem("atmosphericFlight.active"))
+			{
+				static unsigned samples = 0;
+				m_patrolTrace = samples < 400;
+				if (m_patrolTrace)
+				{
+					++samples;
+					TangibleObject const * const target = getSelectedGroundTarget();
+					Vector const root = target ? target->findPosition_w() : Vector::zero;
+					Vector const origin = position_w - direction_w * (speed * startDeltaTime);
+					REPORT_LOG(true, ("PATROL_FIRE stamp=%u ship=%s target=%s weapon=%d shipSpeed=%.1f range=%.1f marked=%d fallback=%d latency=%.4f "
+						"origin=%.3f,%.3f,%.3f direction=%.6f,%.6f,%.6f root=%.3f,%.3f,%.3f start=%.3f,%.3f,%.3f\n",
+						m_syncStampLong, owner.getNetworkId().getValueString().c_str(), selectedRatId.getValueString().c_str(), weaponIndex,
+						owner.getCurrentSpeed(), speed * duration, target && target->hasCondition(cs_atmosphericHqTurret),
+						getSelectedAtmosphericDefense() != nullptr, startDeltaTime, origin.x, origin.y, origin.z, direction_w.x, direction_w.y,
+						direction_w.z, root.x, root.y, root.z, m_shotOrigin_w.x, m_shotOrigin_w.y, m_shotOrigin_w.z));
+				}
+			}
 			if (m_diagnostic)
 			{
 				REPORT_LOG(true, ("RAT_DIAG_SERVER_FIRE ship=%s target=%s weapon=%d origin=(%.3f,%.3f,%.3f) direction=(%.6f,%.6f,%.6f) latency=%.4f speed=%.3f beam=%d\n",
@@ -146,6 +168,8 @@ namespace ProjectileManagerNamespace
 
 		Projectile(Projectile const &rhs) :
 			m_diagnostic(rhs.m_diagnostic),
+			m_patrolTrace(rhs.m_patrolTrace),
+			m_syncStampLong(rhs.m_syncStampLong),
 			m_diagnosticDepthReported(rhs.m_diagnosticDepthReported),
 			m_owner(rhs.m_owner),
 			m_selectedRatId(rhs.m_selectedRatId),
@@ -167,6 +191,8 @@ namespace ProjectileManagerNamespace
 
 		Projectile() :
 			m_diagnostic(false),
+			m_patrolTrace(false),
+			m_syncStampLong(0),
 			m_diagnosticDepthReported(false),
 			m_owner(nullptr),
 			m_selectedRatId(NetworkId::cms_invalid),
@@ -274,14 +300,26 @@ namespace ProjectileManagerNamespace
 			char const * diagnosticObstruction = "none";
 			bool assisted = false;
 			CreatureObject * const rat = getSelectedPracticeRat();
-			TangibleObject * const groundTarget = rat ? rat : getSelectedHqTurret();
+			TangibleObject * const groundTarget = rat ? rat : getSelectedAtmosphericDefense();
 			if (groundTarget && closestObject != groundTarget)
 			{
 				CollisionProperty const * const collision = groundTarget->getCollisionProperty();
 				if (collision)
 				{
 					Sphere const & localSphere = collision->getBoundingSphere_l();
-					Sphere const sphere(groundTarget->rotateTranslate_o2w(localSphere.getCenter()), localSphere.getRadius());
+					// The GCW AT-XT's visible body is centered about four metres above its origin.
+					// Use a single inscribed body volume, never the unloaded appearance's 10 m cube.
+					bool const atxt = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.atxt");
+					bool const soldier = !rat && groundTarget->asCreatureObject() && groundTarget->getObjVars().hasItem("atmosphericPatrol.soldier");
+					Vector center = atxt ? Vector(0.f, 4.08f, -0.15f) : soldier ? Vector(0.f, 1.f, 0.f) : localSphere.getCenter();
+					// Some invasion turrets include the buried foundation in their sphere.
+					// Test visibility to the muzzle height, retaining terrain and cover checks.
+					GameScriptObject const * const scripts = groundTarget->getScriptObject();
+					if (!rat && center.y <= 0.f && scripts && scripts->hasScript("systems.gcw.gcw_turret") &&
+						!scripts->hasScript("faction_perk.hq.defense_object"))
+						center.y = 2.5f;
+					float const radius = atxt ? 2.95f : soldier ? 1.f : localSphere.getRadius();
+					Sphere const sphere(groundTarget->rotateTranslate_o2w(center), radius);
 					Vector point;
 					float time;
 					if (findGroundContact(projectilePosition_w, projectilePath, sphere, rat ? cs_ratAimTolerance : 0.f, point, time) &&
@@ -294,14 +332,26 @@ namespace ProjectileManagerNamespace
 						smallestTime = time;
 						collisionPosition_o = groundTarget->rotateTranslate_w2o(point);
 					}
+					if (m_patrolTrace && !rat && !m_diagnosticDepthReported &&
+						(closestObject || (projectilePosition_w + projectilePath - sphere.getCenter()).dot(projectilePath) >= 0.f))
+					{
+						m_diagnosticDepthReported = true;
+						Vector const nearest = sphere.getCenter().findClosestPointOnLineSegment(projectilePosition_w, projectilePosition_w + projectilePath);
+						Vector const root = groundTarget->findPosition_w();
+						Vector const body = sphere.getCenter();
+						REPORT_LOG(true, ("PATROL_DEPTH stamp=%u target=%s weapon=%d offset=%.2f radius=%.2f assisted=%d obstruction=%s "
+							"root=%.3f,%.3f,%.3f center=%.3f,%.3f,%.3f nearest=%.3f,%.3f,%.3f\n",
+							m_syncStampLong, m_selectedRatId.getValueString().c_str(), m_weaponIndex, (nearest - body).magnitude(), radius,
+							assisted, diagnosticObstruction, root.x, root.y, root.z, body.x, body.y, body.z, nearest.x, nearest.y, nearest.z));
+					}
 				}
 			}
-			// Also enforce terrain obstruction for exact hits on the selected rat.
-			if (rat && closestObject == rat &&
+			// Enforce terrain obstruction for exact hits on selected creatures too.
+			if (groundTarget && groundTarget->asCreatureObject() && closestObject == groundTarget &&
 				!groundShotPathClear(isBeam ? projectilePosition_w : m_shotOrigin_w,
-					rat->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *rat, &diagnosticObstruction))
+					groundTarget->rotateTranslate_o2w(collisionPosition_o), *m_owner.getPointer(), *groundTarget, &diagnosticObstruction))
 			{
-				logDiagnostic("blocked-rat-hit", closestObject, rat->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
+				logDiagnostic(rat ? "blocked-rat-hit" : "blocked-patrol-hit", closestObject, groundTarget->rotateTranslate_o2w(collisionPosition_o), diagnosticObstruction);
 				return false;
 			}
 			if (m_diagnostic && rat && !m_diagnosticDepthReported && rat->getCollisionProperty())
@@ -346,6 +396,10 @@ namespace ProjectileManagerNamespace
 
 		void logDiagnostic(char const * phase, Object const * hit, Vector const & point, char const * obstruction) const
 		{
+			if (m_patrolTrace)
+				REPORT_LOG(true, ("PATROL_RESULT stamp=%u phase=%s ship=%s target=%s weapon=%d contact=%s obstruction=%s\n",
+					m_syncStampLong, phase, m_owner->getNetworkId().getValueString().c_str(), m_selectedRatId.getValueString().c_str(),
+					m_weaponIndex, hit ? hit->getNetworkId().getValueString().c_str() : "none", obstruction));
 			if (!m_diagnostic) return;
 			// Terrain is observed separately; this probe does not alter collision behavior.
 			CollisionInfo terrainHit;
@@ -370,7 +424,7 @@ namespace ProjectileManagerNamespace
 		}
 
 		// Some installed turrets have a bounding sphere but no intersectable extent.
-		TangibleObject * getSelectedHqTurret() const
+		TangibleObject * getSelectedAtmosphericDefense() const
 		{
 			TangibleObject * const turret = getSelectedGroundTarget();
 			if (!turret || !turret->hasCondition(cs_atmosphericHqTurret) || !turret->isInWorld() ||
@@ -378,6 +432,16 @@ namespace ProjectileManagerNamespace
 				m_owner->findPosition_w().magnitudeBetween(turret->findPosition_w()) > 500.f)
 				return nullptr;
 			CollisionProperty const * const collision = turret->getCollisionProperty();
+			if (CreatureObject const * const patrol = turret->asCreatureObject())
+			{
+				// Ordinary NPCs, mounts and players must never inherit the installation fallback.
+				if ((!patrol->getObjVars().hasItem("atmosphericPatrol.walker") &&
+					!patrol->getObjVars().hasItem("atmosphericPatrol.soldier")) || patrol->isPlayerControlled() ||
+					patrol->isDead() || patrol->isIncapacitated() || patrol->getMasterId() != NetworkId::cms_invalid ||
+					PvpInternal::isPet(*patrol))
+					return nullptr;
+				return collision ? turret : nullptr;
+			}
 			return collision && !collision->getExtent_l() ? turret : nullptr;
 		}
 
@@ -505,6 +569,8 @@ namespace ProjectileManagerNamespace
 	private:
 
 		bool m_diagnostic;
+		bool m_patrolTrace;
+		uint32 m_syncStampLong;
 		bool m_diagnosticDepthReported;
 		Watcher<ShipObject> m_owner;
 		NetworkId m_selectedRatId;
@@ -639,14 +705,14 @@ using namespace ProjectileManagerNamespace;
 
 // ======================================================================
 
-void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret)
+void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, int weaponIndex, int const projectileIndex, int const targetedComponent, float const startDeltaTime, Transform const & transform_p, float const length, float const speed, float const duration, bool const fromAutoTurret, uint32 syncStampLong)
 {
 	bool const isBeam = owner.isBeamWeapon(weaponIndex);
 
 	ServerObject const * const character = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
 	CreatureObject const * const gunner = character ? character->asCreatureObject() : nullptr;
 	NetworkId const selectedRatId = gunner && !fromAutoTurret && !ServerWorld::isSpaceScene() ? gunner->getLookAtTarget() : NetworkId::cms_invalid;
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId);
+	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId, syncStampLong);
 
 	if (isBeam)
 	{
