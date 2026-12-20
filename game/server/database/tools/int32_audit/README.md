@@ -99,19 +99,38 @@ changing a `.tab` file, `package_data.txt` or `make_packages.pl`:
 
 The tests of the bindings themselves are in `test/`.
 
+## Running it on PostgreSQL
+
+For the combined PostgreSQL schema, run `audit_pg.sql` with `psql`:
+
+    psql -X -v ON_ERROR_STOP=1 -d swg -f audit_pg.sql
+    -- Or restrict to one contract (game, login, or sp-character):
+    psql -X -v ON_ERROR_STOP=1 -d swg -v schema_kind=game -f audit_pg.sql
+
+Session-local temporary tables (`object_list`, `temp_free_object_ids`) are not
+part of the persistent PostgreSQL schema and are excluded. All other entries
+match `audit.sql`, including narrow persisted members (`int8`, `uint8`, `int16`,
+`uint16`) and `LOAD_RANGE` bounds. `audit_pg.sql` prints `RESULT: CLEAN` on
+zero problems, or prints `PROBLEM` lines, `RESULT: FAILED`, and raises an
+error so `psql` exits nonzero. Regenerate it with:
+
+    perl make_audit.pl --postgresql > audit_pg.sql
+
 ## Audit regression checks
 
 Run the local generator and contract tests:
 
     python3 test/audit_generation_test.py
 
-These verify checked-in generation, schema partitioning, representative
-contracts, and isolated schema/annotation mutations. They do not execute
-PL/SQL or establish Oracle behavior.
+These verify checked-in Oracle and PostgreSQL generation, schema partitioning,
+PostgreSQL baseline coverage, representative contracts, and isolated
+schema/annotation mutations. They do not execute PL/SQL or PL/pgSQL.
 
-Generate runtime cases for a dedicated empty, disposable Oracle schema:
+Generate runtime cases for a dedicated empty, disposable Oracle schema or
+PostgreSQL database:
 
     python3 test/audit_generation_test.py --oracle-fixtures /tmp/int32-audit-cases
+    python3 test/audit_generation_test.py --pg-fixtures /tmp/int32-audit-pg-cases
 
 Read `CASES.txt` in that directory. The scripts create simplified tables and
 one case drops a column; never use them against production or a retained test
