@@ -11,6 +11,9 @@
 
 #include "SwgDatabaseServer/FirstSwgDatabaseServer.h"
 #include "TaskGetAuctionList.h"
+#ifdef DBLIBRARY_POSTGRESQL
+#include "PostgresAuctionName.h"
+#endif
 #include "utf8.h"
 #include "serverDatabase/ConfigServerDatabase.h"
 #include "serverDatabase/DatabaseProcess.h"
@@ -64,7 +67,11 @@ bool TaskGetAuctionList::process(DB::Session *session)
 			i->itemId.getValue(temp.m_itemId);
 			i->category.getValue(temp.m_category);
 			i->itemTimer.getValue(temp.m_itemTimer);
+#ifdef DBLIBRARY_POSTGRESQL
+			temp.m_itemName = PostgresAuctionName::decode(i->itemName.getValue());
+#else
 			i->itemName.getValue(temp.m_itemName);
+#endif
 			i->ownerId.getValue(temp.m_ownerId);
 			i->active.getValue(temp.m_active);
 			i->itemSize.getValue(temp.m_itemSize);

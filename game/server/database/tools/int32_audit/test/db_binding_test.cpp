@@ -21,6 +21,9 @@
 #include "sharedDatabaseInterface/DbSession.h"
 
 #include "TestConnection.h"
+#ifdef DBLIBRARY_POSTGRESQL
+#include "PostgresAuctionName.h"
+#endif
 
 #include <cstdio>
 #include <type_traits>
@@ -317,6 +320,15 @@ int main()
 		q.items.clear();
 		check(q.items.push_back(std::string("second")) && session->exec(&q) && q.fetch() == 1 &&
 			q.item.getValueASCII() == "second" && q.fetch() == 0, "reuse query with a different array");
+		q.items.clear();
+		Unicode::String const plain = Unicode::utf8ToWide("Batterie étoile");
+		Unicode::String const auction = plain + uint16(0) + Unicode::utf8ToWide("      5");
+		check(PostgresAuctionName::encode(plain) == plain, "plain auction name unchanged");
+		q.label.setValue(PostgresAuctionName::encode(auction));
+		check(q.items.push_back(false, q.label.getValue()) && session->exec(&q) && q.fetch() == 1 &&
+			q.item.getValueASCII() == "Batterie étoile\t      5" &&
+			PostgresAuctionName::decode(q.outputLabel.getValue()) == auction && q.fetch() == 0,
+			"auction name uses a tab in PostgreSQL and restores the NUL and quantity on load");
 		q.done();
 	}
 #else

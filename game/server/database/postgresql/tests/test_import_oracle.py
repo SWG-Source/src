@@ -38,6 +38,25 @@ class FakeCursor:
 
 
 class ImportOracleHelpersTest(unittest.TestCase):
+    def test_auction_separator_is_specific_to_item_name(self):
+        columns = ["item_name", "user_description"]
+        rows = [
+            ("Batterie étoile\0      5", "unchanged\0text"),
+            ("Ore\0 (iron)\0     10", None),
+            ("Normal", "description"),
+            ("Existing\tseparator", None),
+            (None, None),
+        ]
+        for table in ("market_auctions", "unrelated"):
+            source = _make_fake_oracle_connection({table: columns}, {table: rows}, {})
+            with source.cursor() as cur:
+                actual = list(import_oracle.oracle_rows(cur, table, columns))
+            expected = list(rows)
+            if table == "market_auctions":
+                expected[0] = ("Batterie étoile\t      5", "unchanged\0text")
+                expected[1] = ("Ore\t (iron)\t     10", None)
+            self.assertEqual(actual, expected)
+
     def test_canonicalize_null_and_empty_string_match(self):
         self.assertEqual(
             import_oracle.canonicalize_value(None),
@@ -342,6 +361,12 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
             "cluster_list": [
                 row_for("cluster_list", {"id": 1, "name": "TestCluster", "address": "127.0.0.1", "group_id": 1})
             ],
+            "market_auctions": [
+                row_for("market_auctions", {
+                    "item_id": 500003, "item_name": "Droid Battery\0      5",
+                    "item_size": 1, "object_template_id": 100,
+                })
+            ],
             "objects": [
                 row_for("objects", {
                     "object_id": 500001,
@@ -461,8 +486,17 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
         # Negative control 3: tampered PG row caught by verify_table_values().
         def tamper_and_verify(oracle_conn, target_conn):
             with oracle_conn.cursor() as src, target_conn.cursor() as dst:
-                dst.execute("UPDATE objects SET x = 999.0 WHERE object_id = 500001")
                 col_types = import_oracle.column_types(dst)
+                dst.execute("SELECT item_name FROM market_auctions WHERE item_id = 500003")
+                self.assertEqual(dst.fetchone(), ("Droid Battery\t      5",))
+                dst.execute("UPDATE market_auctions SET item_name = 'Droid Battery' WHERE item_id = 500003")
+                with self.assertRaisesRegex(ValueError, "Value verification mismatch in market_auctions"):
+                    import_oracle.verify_table_values(
+                        src, dst, "market_auctions", table_columns["market_auctions"],
+                        col_types=col_types["market_auctions"]
+                    )
+
+                dst.execute("UPDATE objects SET x = 999.0 WHERE object_id = 500001")
                 with self.assertRaises(ValueError) as verify_ctx:
                     import_oracle.verify_table_values(
                         src, dst, "objects", table_columns["objects"], col_types=col_types["objects"]

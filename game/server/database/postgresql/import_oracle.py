@@ -226,16 +226,32 @@ def tables(source, target):
             yield table, expected.pop(table)
 
 
-def copy_table(source, target, table, columns):
+def oracle_rows(source, table, columns):
+    """Read the same PostgreSQL representation for COPY and --verify."""
     # All names come from schema.sql in the empty destination, never from
     # Oracle or the environment. Preserve decimal precision and NULL values.
     projection = ", ".join(f'"{c.upper()}"' for c in columns)
     source.execute(f'SELECT {projection} FROM "{table.upper()}"')
+    if table != "market_auctions":
+        yield from source
+        return
+
+    # SWG separates the display name from the quantity/resource suffix with
+    # NUL. PostgreSQL text cannot store it. Match PostgresAuctionName.h.
+    index = columns.index("item_name")
+    for row in source:
+        name = row[index]
+        if name is not None and "\0" in name:
+            row = row[:index] + (name.replace("\0", "\t"),) + row[index + 1:]
+        yield row
+
+
+def copy_table(source, target, table, columns):
     name = sql.Identifier("public", table)
     fields = sql.SQL(", ").join(map(sql.Identifier, columns))
     count = 0
     with target.copy(sql.SQL("COPY {} ({}) FROM STDIN").format(name, fields)) as stream:
-        for row in source:
+        for row in oracle_rows(source, table, columns):
             stream.write_row(row)
             count += 1
     target.execute(sql.SQL("SELECT count(*) FROM {}").format(name))
@@ -285,9 +301,7 @@ def verify_sequences(target, expected_sequences):
 
 
 def verify_table_values(source, target, table, columns, col_types=None):
-    oracle_projection = ", ".join(f'"{c.upper()}"' for c in columns)
-    source.execute(f'SELECT {oracle_projection} FROM "{table.upper()}"')
-    oracle_count, oracle_digest = multiset_digest(source, col_types=col_types)
+    oracle_count, oracle_digest = multiset_digest(oracle_rows(source, table, columns), col_types=col_types)
 
     pg_name = sql.Identifier("public", table)
     pg_fields = sql.SQL(", ").join(map(sql.Identifier, columns))
