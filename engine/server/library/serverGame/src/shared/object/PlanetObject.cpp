@@ -116,13 +116,13 @@ namespace PlanetObjectNamespace
 		while(index != std::string::npos)
 		{
 			std::string subString = eventString.substr(offset, (index - offset));
-			parsedVector.push_back(std::make_pair(subString, index));
+			parsedVector.push_back(std::make_pair(subString, offset));
 			offset = index + 1;
 			index = eventString.find(delimiter, offset);
 		}
 
 		std::string subString = eventString.substr(offset, eventString.size());
-		parsedVector.push_back(std::make_pair(subString, index));
+		parsedVector.push_back(std::make_pair(subString, offset));
 	}
 
 	const char * makeCopyOfString(const char * rhs)
@@ -2088,9 +2088,9 @@ void PlanetObject::removeUniverseEvent(std::string const & eventName)
 		//////////////////////////////////////////////////
 
 		if(index != 0) // See if we need to clean up the prepending ','.
-			current = current.erase(index - 1, eventName.size() + 1);
+			current.erase(index - 1, eventName.size() + 1);
 		else
-			current = current.erase(index, index + eventName.size());
+			current.erase(0, eventName.size() + 1); // Include the following comma, if present.
 
 		m_currentEvents.set(current);
 	}
