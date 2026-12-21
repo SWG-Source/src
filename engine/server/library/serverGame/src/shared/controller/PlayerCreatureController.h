@@ -11,6 +11,7 @@
 
 // ======================================================================
 
+#include "RareLootMovement.h"
 #include "serverGame/CellObject.h"
 #include "serverGame/CreatureController.h"
 #include "serverUtility/RecentMaxSyncedValue.h"
@@ -38,6 +39,7 @@ public:
 
 	virtual void   teleport           (Transform const &goal, ServerObject *goalObj);
 	virtual void   setAuthoritative   (bool newAuthoritative);
+	virtual void   conclude           ();
 	virtual void   onClientReady      ();
 	virtual void   onClientLost       ();
 
@@ -47,6 +49,7 @@ protected:
 
 	virtual float  realAlter (float time);
 	virtual void   onMoveFailed ();
+	virtual bool   setObjectCell(ServerObject * cell);
 
 	virtual void   updateHibernate();
 	virtual bool   shouldHibernate() const;
@@ -83,6 +86,7 @@ private:
 		uint32 m_syncStamp;
 	};
 
+	void resetRareLootMovement();
 	bool isGod               () const;
 	bool isTeleporting       () const;
 	void handleTeleportAck   (MessageQueueTeleportAck const &msg);
@@ -119,6 +123,14 @@ private:
 	time_t         m_lastSpeedCheckFailureTime;
 	int            m_speedCheckConsecutiveFailureCount;
 	bool           m_resendSpeedMax;
+
+	RareLootMovement m_rareLootMovement;
+	NetworkId        m_moveFrame;
+	Vector           m_moveStart;
+	NetworkId        m_requestedParent;
+	Vector           m_requestedPosition;
+	bool             m_clientMove;
+	bool             m_measureClientMove;
 };
 
 // ----------------------------------------------------------------------

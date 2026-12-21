@@ -198,7 +198,14 @@ PlayerCreatureController::PlayerCreatureController(CreatureObject *newOwner) :
 	m_lastSpeed(0),
 	m_lastSpeedCheckFailureTime(0),
 	m_speedCheckConsecutiveFailureCount(0),
-	m_resendSpeedMax (false)
+	m_resendSpeedMax (false),
+	m_rareLootMovement(),
+	m_moveFrame(),
+	m_moveStart(),
+	m_requestedParent(),
+	m_requestedPosition(),
+	m_clientMove(false),
+	m_measureClientMove(false)
 {
 	preventMovementUpdates();
 }
@@ -306,6 +313,7 @@ void PlayerCreatureController::resyncMovementUpdates()
 
 void PlayerCreatureController::teleport(Transform const &goal, ServerObject *goalObj)
 {
+	resetRareLootMovement();
 	ServerObject * const netObject = NON_NULL(getServerOwner());
 	Client * const client = netObject->getClient();
 	if (client)
@@ -341,6 +349,7 @@ void PlayerCreatureController::teleport(Transform const &goal, ServerObject *goa
 
 void PlayerCreatureController::setAuthoritative(bool newAuthoritative)
 {
+	resetRareLootMovement();
 	CreatureController::setAuthoritative(newAuthoritative);
 
 	if (!newAuthoritative)
@@ -375,6 +384,7 @@ void PlayerCreatureController::onClientReady()
 
 void PlayerCreatureController::onClientLost()
 {
+	resetRareLootMovement();
 	// Note: this function can be called when the owner has been partially
 	// destructed, so we need to handle that case.
 
@@ -927,6 +937,9 @@ void PlayerCreatureController::handleMessage (const int message, const float val
 							msg->getTransform().getPosition_p().y,
 							msg->getTransform().getPosition_p().z,
 							fromClient ? "client" : "server"));
+						m_requestedParent = NetworkId::cms_invalid;
+						m_requestedPosition = msg->getTransform().getPosition_p();
+						m_clientMove = fromClient && owner->isInitialized();
 						CreatureController::handleMessage(message, value, data, flags);
 					}
 				}
@@ -969,6 +982,9 @@ void PlayerCreatureController::handleMessage (const int message, const float val
 							msg->getTransform().getPosition_p().z,
 							msg->getParent().getValueString().c_str(),
 							fromClient ? "client" : "server"));
+						m_requestedParent = msg->getParent();
+						m_requestedPosition = msg->getTransform().getPosition_p();
+						m_clientMove = fromClient && owner->isInitialized() && m_requestedParent != NetworkId::cms_invalid;
 						CreatureController::handleMessage(message, value, data, flags);
 					}
 				}
@@ -1953,6 +1969,97 @@ void PlayerCreatureController::updateMovementType ( float time )
 	{
 		owner->setMovementRun();
 	}
+}
+
+// ----------------------------------------------------------------------
+
+// Keep voluntary movement in a common frame. Ship travel and a mount's
+// other riders must never supply the passenger's activity.
+static bool getRareLootPosition(CreatureObject const & player, NetworkId & frame, Vector & position)
+{
+	if (!player.isAuthoritative() || !player.isInWorld() || !player.getClient() || player.isDead() || player.isIncapacitated())
+		return false;
+
+	frame = NetworkId::cms_invalid;
+	position = player.getPosition_w();
+	if (player.getState(States::RidingMount))
+	{
+		CreatureObject const * const mount = player.getMountedCreature();
+		if (!mount || mount->getPrimaryMountingRider() != &player)
+			return false;
+		frame = mount->getNetworkId();
+	}
+	else if (ShipObject const * const ship = ShipObject::getContainingShipObject(&player))
+	{
+		Object const * const cell = player.getAttachedTo();
+		if (!cell || cell->getAttachedTo() != ship)
+			return false;
+		frame = ship->getNetworkId();
+		position = cell->getTransform_o2p().rotateTranslate_l2p(player.getPosition_p());
+	}
+	return true;
+}
+
+// ----------------------------------------------------------------------
+
+bool PlayerCreatureController::setObjectCell(ServerObject * cell)
+{
+	// The last accepted input may replace an earlier goal in this frame.
+	// Capture the origin only when moveToGoal actually applies that input.
+	// A missing parent can substitute a server fallback goal. This also
+	// rejects a server goal replacing the last accepted client request.
+	m_measureClientMove = m_clientMove
+		&& m_requestedParent == (cell ? cell->getNetworkId() : NetworkId::cms_invalid)
+		&& m_requestedPosition == getGoalTransform().getPosition_p()
+		&& getRareLootPosition(*getCreature(), m_moveFrame, m_moveStart);
+	m_clientMove = false;
+	bool const success = CreatureController::setObjectCell(cell);
+	if (!success || !m_measureClientMove)
+		resetRareLootMovement();
+	return success;
+}
+
+// ----------------------------------------------------------------------
+
+void PlayerCreatureController::resetRareLootMovement()
+{
+	m_clientMove = false;
+	m_measureClientMove = false;
+	m_rareLootMovement.rebase();
+}
+
+// ----------------------------------------------------------------------
+
+void PlayerCreatureController::conclude()
+{
+	CreatureController::conclude();
+	if (!m_measureClientMove)
+		return;
+
+	// Collision resolution and any forced movement have finished.
+	m_measureClientMove = false;
+	CreatureObject & player = *getCreature();
+	NetworkId frame;
+	Vector end;
+	if (!getRareLootPosition(player, frame, end) || frame != m_moveFrame)
+	{
+		m_rareLootMovement.rebase();
+		return;
+	}
+
+	// A turn followed by a collision correction is not a voluntary step.
+	Vector requested = m_requestedPosition;
+	if (ServerObject const * const cell = getGoalCellObject())
+	{
+		requested = ShipObject::getContainingShipObject(cell)
+			? cell->getTransform_o2p().rotateTranslate_l2p(requested)
+			: cell->getTransform_o2w().rotateTranslate_l2p(requested);
+	}
+
+	int const now = static_cast<int>(ServerClock::getInstance().getGameTimeSeconds());
+	int const moved = m_rareLootMovement.record(m_moveStart, end, requested, frame, now);
+	if (moved >= 0 && player.getScriptObject())
+		player.getScriptObject()->setScriptVar("rareLoot.movementTime", moved);
 }
 
 // ----------------------------------------------------------------------
