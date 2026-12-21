@@ -58,6 +58,7 @@ public:
 	static void auctionCreateImmediate         (CreatureObject &owner, NetworkId &item, const Unicode::String &itemLocalizedName, NetworkId &auctionContainer, BidAmount price, time_t timer, const Unicode::String &userDescription, bool premium = false);
 	static void transferVendorItemFromStockroom(CreatureObject &owner, NetworkId &item, const Unicode::String &itemLocalizedName, BidAmount price, time_t timer, const Unicode::String &userDescription);
 
+	static bool fundAuctionBid        (NetworkId const &bidderId, NetworkId const &itemId, BidAmount maxProxyBid);
 	static void auctionBid            (CreatureObject &bidder, AuctionId auctionId, BidAmount bidAmount, BidAmount maxProxyBid);
 	static void auctionCancel         (CreatureObject &who, AuctionId auctionId);
 	static void auctionCancel         (const NetworkId &playerId, AuctionId auctionId);

@@ -60,6 +60,29 @@ class GameServerConnection;
 class AuctionMarket  : public Singleton<AuctionMarket>
 {
 private:
+	struct PendingBid
+	{
+		int track;
+		int request;
+		NetworkId player;
+		int bid;
+		int maxProxy;
+		NetworkId taxBank;
+	};
+	std::map<NetworkId, PendingBid> m_pendingBids;
+	struct WaitingBid
+	{
+		NetworkId item;
+		int track;
+		int request;
+		NetworkId player;
+		int bid;
+		int maxProxy;
+		std::string name;
+	};
+	std::list<WaitingBid> m_waitingBids;
+	void ResumeBids();
+	void SettleBid(Auction *auction, AddBidMessage const &message, NetworkId const &taxBank);
 
 protected:
 	std::map<NetworkId, AuctionLocation *> m_locationIdMap;
@@ -139,6 +162,8 @@ enum VendorStatusCode
 	void    Update                        (int gameTime);
 	void    AddAuction                    (const AddAuctionMessage &message);
 	void    AddImmediateAuction           (const AddImmediateAuctionMessage &message);
+	void    FinishBidFunding              (int track, NetworkId const &item, int request, bool funded);
+	void    ReleaseBids                   (int track);
 	void    AddBid                        (const AddBidMessage &message);
 	void    CancelAuction                 (const CancelAuctionMessage &message);
 	void    AcceptHighBid                 (const AcceptHighBidMessage &message);

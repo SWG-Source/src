@@ -82,17 +82,8 @@ void CommoditiesMarketListener::OnAddBid(int requestId, int result, const Networ
 {
 	UNREF(requestId);
 
-	bool success = ((result != ARC_BidTooLow) && (bidAmount > 0));
-
-// Warning: not all state accounted for!
-
-/// success
-//  SuccessPermanentAuction
-//  expired
-//  toohigh
-//  toolow
-
-	
+	UNREF(bidAmount);
+	bool const success = result == ARC_Success || result == ARC_SuccessPermanentAuction;
 	CommoditiesMarket::onAddBid(result, itemId, bidPlayerId, previousBidderId, maxProxyBidAmount, previousBid, NetworkId(atoll(findNetworkId(location.c_str()))), success, auctionOwnerId, ownerName, previousBidderName, itemNameLength, itemName, salesTaxAmount, salesTaxBankId);
 }
 

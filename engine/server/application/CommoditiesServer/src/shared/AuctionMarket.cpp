@@ -979,7 +979,18 @@ void AuctionMarket::DestroyAuction(std::map<NetworkId, Auction *>::iterator &i)
 	{
 		Auction *auction = (*i).second;
 		const NetworkId itemId = auction->GetItem().GetItemId();
+		auto pending = m_pendingBids.find(itemId);
+		if (pending != m_pendingBids.end())
+		{
+			// Forced vendor or item deletion. Never apply funding to a relisted item.
+			PendingBid const &p = pending->second;
+			OnAddBid(p.track, ARC_AuctionDoesNotExist, p.request, zeroNetworkId, itemId,
+				p.player, zeroNetworkId, p.bid, 0, 0, "PUBLIC_VENDOR", 0, Unicode::String(), 0, zeroNetworkId);
+			m_pendingBids.erase(pending);
+		}
 		m_auctions.erase(i);
+		// Reject queued bids while this listing is absent, before any relisting.
+		ResumeBids();
 
 		std::string const & gameObjectType = GameObjectTypes::getCanonicalName(auction->GetItem().GetCategory());
 		std::map<std::string, int>::iterator iterAuctionsCountByGameObjectType = m_auctionsCountByGameObjectType.find(gameObjectType);
@@ -1079,6 +1090,11 @@ void AuctionMarket::UpdateLiveAuctions(int gameTime)
 		auctionsIterator = m_auctions.find(*iterAuctionsToBeProcessed);
 		if (auctionsIterator != m_auctions.end())
 		{
+			if (m_pendingBids.count(*iterAuctionsToBeProcessed))
+			{
+				AddAuctionToCompletedAuctionsList(*auctionsIterator->second);
+				continue;
+			}
 			if ((*auctionsIterator).second->Update(gameTime) == false)
 			{
 				//item is finished.
@@ -1442,7 +1458,8 @@ void AuctionMarket::AddImmediateAuction(const AddImmediateAuctionMessage &messag
 
 	if (message.GetFlags() & AUCTION_VENDOR_TRANSFER)
 	{
-		if (exists == m_auctions.end())
+		// An old stockroom request must not replace an active listing during settlement.
+		if (exists == m_auctions.end() || exists->second->IsActive())
 		{
 			OnAddAuction(message.GetTrackId(), ARC_AuctionDoesNotExist,
 				message.GetResponseId(),
@@ -1710,6 +1727,13 @@ void AuctionMarket::AddBid(const AddBidMessage &message)
 
 	std::map<NetworkId, Auction *>::iterator iter = m_auctions.find(
 		message.GetAuctionId());
+	if (m_pendingBids.count(message.GetAuctionId()))
+	{
+		WaitingBid const waiting = {message.GetAuctionId(), message.GetTrackId(), message.GetResponseId(),
+			message.GetPlayerId(), message.GetBid(), message.GetMaxProxyBid(), message.GetPlayerName()};
+		m_waitingBids.push_back(waiting);
+		return;
+	}
 	if (iter == m_auctions.end())
 	{
 		OnAddBid(message.GetTrackId(), ARC_AuctionDoesNotExist,
@@ -1719,7 +1743,9 @@ void AuctionMarket::AddBid(const AddBidMessage &message)
 			0, Unicode::String(), 0, zeroNetworkId);
 		return;
 	}
-	if (!(*iter).second->IsActive())
+	// Incoming bids run before the next market clock update.
+	if (!iter->second->IsActive() || (!(iter->second->GetFlags() & AUCTION_ALWAYS_PRESENT) &&
+		iter->second->GetAuctionTimer() <= time(0)))
 	{
 		OnAddBid(message.GetTrackId(), ARC_AuctionDoesNotExist,
 			message.GetResponseId(), zeroNetworkId, message.GetAuctionId(),
@@ -1762,6 +1788,80 @@ void AuctionMarket::AddBid(const AddBidMessage &message)
 		return;
 	}
 
+	AuctionResultCode const result = auction->ValidateBid(message.GetPlayerId(), message.GetBid(), message.GetMaxProxyBid());
+	if (result == ARC_BidOutbid)
+	{
+		// A losing proxy can still increase the incumbent's displayed price.
+		SettleBid(auction, message, zeroNetworkId);
+		return;
+	}
+	if (result != ARC_Success && result != ARC_SuccessPermanentAuction)
+	{
+		OnAddBid(message.GetTrackId(), result, message.GetResponseId(), zeroNetworkId,
+			message.GetAuctionId(), message.GetPlayerId(), zeroNetworkId, message.GetBid(),
+			0, 0, "PUBLIC_VENDOR", 0, Unicode::String(), 0, zeroNetworkId);
+		return;
+	}
+
+	GameServerConnection *server = CommodityServer::getInstance().getGameServer(message.GetTrackId());
+	if (server)
+	{
+		PendingBid const pending = {message.GetTrackId(), message.GetResponseId(), message.GetPlayerId(),
+			message.GetBid(), message.GetMaxProxyBid(), auction->GetLocation().GetSalesTaxBankId()};
+		m_pendingBids.insert(std::make_pair(message.GetAuctionId(), pending));
+		GenericValueTypeMessage<std::pair<NetworkId, int> > request("FundAuctionBid",
+			std::make_pair(message.GetAuctionId(), message.GetResponseId()));
+		server->send(request, true);
+	}
+}
+
+void AuctionMarket::ResumeBids()
+{
+	for (auto it = m_waitingBids.begin(); it != m_waitingBids.end(); )
+	{
+		if (m_pendingBids.count(it->item))
+		{
+			++it;
+			continue;
+		}
+		AddBidMessage bid(it->request, it->item, it->player, it->bid, it->maxProxy, it->name);
+		bid.SetTrackId(it->track);
+		it = m_waitingBids.erase(it);
+		AddBid(bid);
+	}
+}
+
+void AuctionMarket::ReleaseBids(int track)
+{
+	m_waitingBids.remove_if([track](WaitingBid const &bid) { return bid.track == track; });
+	for (auto it = m_pendingBids.begin(); it != m_pendingBids.end(); )
+	{
+		if (it->second.track == track)
+			m_pendingBids.erase(it++);
+		else
+			++it;
+	}
+	ResumeBids();
+}
+
+void AuctionMarket::FinishBidFunding(int track, NetworkId const &item, int request, bool funded)
+{
+	auto it = m_pendingBids.find(item);
+	if (it == m_pendingBids.end() || it->second.track != track || it->second.request != request)
+		return;
+	PendingBid const p = it->second;
+	m_pendingBids.erase(it);
+	if (funded)
+	{
+		AddBidMessage bid(request, item, p.player, p.bid, p.maxProxy, std::string());
+		bid.SetTrackId(track);
+		SettleBid(m_auctions.find(item)->second, bid, p.taxBank);
+	}
+	ResumeBids();
+}
+
+void AuctionMarket::SettleBid(Auction *auction, AddBidMessage const &message, NetworkId const &taxBank)
+{
 	int	oldHighBidAmount = auction->GetHighBidAmount();
 
 	AuctionResultCode result = auction->AddBid(
@@ -1826,8 +1926,8 @@ void AuctionMarket::AddBid(const AddBidMessage &message)
 		//its an instant auction, set the previous bidder to -1 to signify
 		previousBidder = negOneNetworkId;
 		maxProxyBid = auction->GetBuyNowPrice();
-		salesTaxAmount = auction->GetBuyNowPriceWithSalesTax() - auction->GetBuyNowPrice();
-		bankId = auction->GetLocation().GetSalesTaxBankId();
+		salesTaxAmount = message.GetMaxProxyBid() - auction->GetBuyNowPrice();
+		bankId = taxBank;
 		//printf("AddBid is Immediate.\n");
 	}
 
@@ -1879,7 +1979,9 @@ void AuctionMarket::CancelAuction(const CancelAuctionMessage &message)
 	DEBUG_REPORT_LOG(m_showAllDebugInfo, ("[Commodities Server CancelAuctionMessage] : TrackId : %d.\n", message.GetTrackId()));
 
 	std::map<NetworkId, Auction *>::iterator iter = m_auctions.find(message.GetAuctionId());
-	if (iter == m_auctions.end())
+	// A completed immediate sale remains active until the next market update.
+	if (iter == m_auctions.end() || m_pendingBids.count(message.GetAuctionId()) ||
+		(iter->second->IsActive() && iter->second->IsSold()))
 	{
 		OnCancelAuction(message.GetTrackId(), ARC_AuctionDoesNotExist,
 			message.GetResponseId(), message.GetAuctionId(),
@@ -1996,7 +2098,7 @@ void AuctionMarket::AcceptHighBid(const AcceptHighBidMessage &message)
 	AuctionResultCode result = ARC_Success;
 	std::map<NetworkId, Auction *>::iterator iter = m_auctions.find(
 		message.GetAuctionId());
-	if (iter == m_auctions.end())
+	if (iter == m_auctions.end() || m_pendingBids.count(message.GetAuctionId()))
 	{
 		result = ARC_AuctionDoesNotExist;
 	}
@@ -2011,7 +2113,7 @@ void AuctionMarket::AcceptHighBid(const AcceptHighBidMessage &message)
 		{
 			result = ARC_NoBids;
 		}
-		else if (!auction->IsActive())
+		else if (!auction->IsActive() || auction->IsSold())
 		{
 			result = ARC_AuctionAlreadyCompleted;
 		}
@@ -2906,7 +3008,7 @@ void AuctionMarket::GetItem(const GetItemMessage &message)
 
 	AuctionLocation &location = GetLocation(std::string(message.GetLocation()));
 	Auction *auction = location.GetAuction(message.GetItemId());
-	if (!auction)
+	if (!auction || auction->IsActive())
 	{
 		OnGetItem(message.GetTrackId(), ARC_AuctionDoesNotExist,
 			message.GetResponseId(), message.GetItemId(),

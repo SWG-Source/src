@@ -96,6 +96,15 @@ CommoditiesServerConnection::~CommoditiesServerConnection()
 
 void CommoditiesServerConnection::onConnectionClosed()
 {
+	// An acknowledgement can be lost after settlement. Refunding blindly could pay twice.
+	for (auto const &entry : m_pendingBids)
+	{
+		PendingBid const &bid = entry.second;
+		if (bid.funded)
+			LOG("CustomerService", ("Auction: unresolved escrow request %d item %s player %s amount %d",
+				entry.first, bid.item.getValueString().c_str(), bid.player.getValueString().c_str(), bid.amount));
+	}
+	m_pendingBids.clear();
 	LOG("CMServerConnection", ("CommoditiesAPI : Connection with the Commodities server is closed"));
 	static MessageConnectionCallback m("CommoditiesServerConnectionClosed");
 	emitMessage(m);
@@ -129,13 +138,34 @@ void CommoditiesServerConnection::onReceive(const Archive::ByteStream & message)
 					.getPlayerFullName(oaa_message.GetVendorId()), oaa_message.GetLocation());
 			break;
 		}
+		case constcrc("FundAuctionBid"): {
+			GenericValueTypeMessage<std::pair<NetworkId, int> > request(ri);
+			auto const &key = request.getValue();
+			auto it = m_pendingBids.find(key.second);
+			if (it == m_pendingBids.end() || it->second.item != key.first || it->second.funded)
+				break;
+			PendingBid &bid = it->second;
+			bid.funded = CommoditiesMarket::fundAuctionBid(bid.player, bid.item, bid.amount);
+			GenericValueTypeMessage<std::pair<NetworkId, int> > reply(
+				bid.funded ? "AuctionBidFunded" : "AuctionBidDeclined", key);
+			if (!bid.funded)
+				m_pendingBids.erase(it);
+			send(reply, true);
+			break;
+		}
 		case constcrc("OnAddBidMessage"): {
 			OnAddBidMessage oab_message(ri);
+			auto it = m_pendingBids.find(oab_message.GetResponseId());
+			if (it == m_pendingBids.end() || it->second.item != oab_message.GetItemId() ||
+				it->second.player != oab_message.GetBidderId())
+				break;
+			int const escrow = it->second.funded ? it->second.amount : 0;
+			m_pendingBids.erase(it);
 			DEBUG_REPORT_LOG(m_commoditiesShowAllDebugInfo, ("[Commodities API] : Received OnAddBidMessage.\n"));
 			listener.OnAddBid(oab_message.GetResponseId(), oab_message.GetResultCode(), oab_message
 					.GetOwnerId(), oab_message.GetItemId(), oab_message.GetBidderId(), oab_message
-					.GetPreviousBidderId(), oab_message.GetBid(), oab_message.GetPreviousBid(), oab_message
-					.GetMaxProxyBid(), oab_message.GetLocation(), NameManager::getInstance()
+					.GetPreviousBidderId(), oab_message.GetBid(), oab_message.GetPreviousBid(), escrow,
+					oab_message.GetLocation(), NameManager::getInstance()
 					.getPlayerFullName(oab_message.GetOwnerId()), NameManager::getInstance()
 					.getPlayerFullName(oab_message.GetPreviousBidderId()), oab_message.GetItemNameLength(), oab_message
 					.GetItemName(), oab_message.GetSalesTaxAmount(), oab_message.GetSalesTaxBankId());
@@ -750,6 +780,8 @@ int CommoditiesServerConnection::AddBid(const NetworkId & auctionId,
 	int maxProxyBid)
 {
 	++m_nextRequest;
+	PendingBid const pending = {auctionId, playerId, maxProxyBid, false};
+	m_pendingBids.insert(std::make_pair(m_nextRequest, pending));
 	AddBidMessage message(
 		m_nextRequest,
 		auctionId,

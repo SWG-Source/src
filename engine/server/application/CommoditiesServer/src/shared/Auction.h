@@ -133,6 +133,7 @@ public:
 	bool                       IsImmediate() const {return m_buyNowPrice > 0;}
 	int                        GetFlags() const {return m_flags;}
 
+	AuctionResultCode          ValidateBid(const NetworkId & bidderId, int bid, int maxProxyBid) const;
 	AuctionResultCode          AddBid(const NetworkId & bidderId, int bid, int maxProxyBid);
 	void                       AddLoadedBid(const NetworkId & bidderId, int bid, int maxProxyBid);
 

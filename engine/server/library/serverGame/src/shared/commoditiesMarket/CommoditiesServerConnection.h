@@ -16,6 +16,7 @@
 #include "sharedNetworkMessages/AuctionQueryHeadersMessage.h"
 
 #include <list>
+#include <map>
 
 // ======================================================================
 
@@ -50,6 +51,15 @@ public:
 	
 
 private:
+	struct PendingBid
+	{
+		NetworkId item;
+		NetworkId player;
+		int amount;
+		bool funded;
+	};
+	std::map<int, PendingBid> m_pendingBids;
+
     // request tracking
 	int                             m_nextRequest;
 	CommoditiesMarketListener       listener;

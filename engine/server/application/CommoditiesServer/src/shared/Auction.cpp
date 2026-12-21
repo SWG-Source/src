@@ -744,54 +744,34 @@ void Auction::AddLoadedBid(
 
 // ----------------------------------------------------------------------
 
-AuctionResultCode Auction::AddBid(
-	const NetworkId & bidderId,
-	int bid,
-	int maxProxyBid
-)
+AuctionResultCode Auction::ValidateBid(const NetworkId &bidderId, int bid, int maxProxyBid) const
 {
-	AuctionResultCode success = ARC_Success;
-	int maxBid = std::max(bid, maxProxyBid);
-
 	if (!m_active || m_sold)
-	{
 		return ARC_AuctionExpired;
-		DEBUG_REPORT_LOG(true, ("[Commodities Server AddBid] : Auction Expired - Auction is sold and inactive.\n"));	
-	}
-
-	if (maxBid > MAX_BID && !m_location.IsVendorMarket())
-	{
+	if (bid <= 0 || maxProxyBid < bid)
+		return ARC_InvalidBid;
+	if (maxProxyBid > MAX_BID && !m_location.IsVendorMarket())
 		return ARC_BidTooHigh;
-		DEBUG_REPORT_LOG(true, ("[Commodities Server AddBid] : Bid too high.\n"));
-	}
-
-	/*!!!TODO, put me back in after testingif (bidderId == m_creatorId)
-	{
-		return ARC_OwnerBidOnOwnItem;
-	}*/
 	if (maxProxyBid < m_minBid)
-	{
 		return ARC_BidTooLow;
-		DEBUG_REPORT_LOG(true, ("[Commodities Server AddBid] : Bid too low.\n"));
-	}
 	if (IsImmediate() && (GetFlags() & AUCTION_ALWAYS_PRESENT))
-	{
 		return ARC_SuccessPermanentAuction;
-	}
+	if (m_highBid && AuctionBid(bidderId, bid, maxProxyBid) <= *m_highBid)
+		return ARC_BidOutbid;
+	return ARC_Success;
+}
+
+AuctionResultCode Auction::AddBid(const NetworkId &bidderId, int bid, int maxProxyBid)
+{
+	AuctionResultCode const success = ValidateBid(bidderId, bid, maxProxyBid);
+	if (success != ARC_Success && success != ARC_BidOutbid)
+		return success;
 
 	AuctionBid *auctionBid = new AuctionBid(bidderId, bid, maxProxyBid);
 	int newBidForHighBidder = GetActualBid(auctionBid);
-	if (m_highBid != nullptr)
-	{
-		if (*auctionBid <= *m_highBid)
-		{
-			delete auctionBid;
-			success = ARC_BidOutbid;
-			DEBUG_REPORT_LOG(true, ("[Commodities Server AddBid] : Bid outbid.\n"));
-		}
-	}
-
-	if (success == ARC_Success)
+	if (success == ARC_BidOutbid)
+		delete auctionBid;
+	else
 	{
 		m_highBid = auctionBid;
 		m_bids.push_back(auctionBid);

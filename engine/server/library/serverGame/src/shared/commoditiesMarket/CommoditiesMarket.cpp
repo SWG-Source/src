@@ -1803,6 +1803,44 @@ void CommoditiesMarket::auctionCreatePermanent(const std::string &, const Server
 
 // ----------------------------------------------------------------------
 
+// Only the market's reservation can authorize moving money for a bid.
+bool CommoditiesMarket::fundAuctionBid(NetworkId const &bidderId, NetworkId const &itemId, BidAmount maxProxyBid)
+{
+	CreatureObject *player = dynamic_cast<CreatureObject *>(NetworkIdManager::getObjectById(bidderId));
+	if (!player || !player->isAuthoritative())
+		return false;
+
+	CreatureObject &bidder = *player;
+	if (maxProxyBid <= bidder.getTotalMoney())
+	{
+		if (maxProxyBid > bidder.getBankBalance())
+		{
+			int additionalBankNeeded = maxProxyBid - bidder.getBankBalance();
+			if ((additionalBankNeeded + bidder.getBankBalance()) > ConfigServerGame::getMaxMoney())
+			{
+				additionalBankNeeded = ConfigServerGame::getMaxMoney() - bidder.getBankBalance();
+			}
+
+			if (additionalBankNeeded > bidder.getCashBalance())
+			{
+				additionalBankNeeded = bidder.getCashBalance();
+			}
+
+			if ((additionalBankNeeded > 0) && ((additionalBankNeeded + bidder.getBankBalance()) >= maxProxyBid))
+				bidder.depositCashToBank(additionalBankNeeded);
+		}
+		if (transferFromBankToCommoditiesNamedAccount(bidderId, maxProxyBid))
+			return true;
+	}
+
+	if (Client *client = bidder.getClient())
+	{
+		BidAuctionResponseMessage msg(itemId, ar_NOT_ENOUGH_MONEY);
+		client->send(msg, true);
+	}
+	return false;
+}
+
 void CommoditiesMarket::auctionBid(CreatureObject &bidder, AuctionId auctionId, BidAmount bidAmount, BidAmount maxProxyBid)
 {
 	if (!ConfigServerGame::getCommoditiesMarketEnabled())
@@ -1817,30 +1855,6 @@ void CommoditiesMarket::auctionBid(CreatureObject &bidder, AuctionId auctionId, 
 	else if (maxProxyBid > bidder.getTotalMoney())
 	{
 		//insufficient funds
-		errorCode = ar_NOT_ENOUGH_MONEY;
-	}
-	else if (maxProxyBid > bidder.getBankBalance())
-	{
-		int additionalBankNeeded = maxProxyBid - bidder.getBankBalance();
-		if ((additionalBankNeeded + bidder.getBankBalance()) > ConfigServerGame::getMaxMoney())
-		{
-			additionalBankNeeded = ConfigServerGame::getMaxMoney() - bidder.getBankBalance();
-		}
-
-		if (additionalBankNeeded > bidder.getCashBalance())
-		{
-			additionalBankNeeded = bidder.getCashBalance();
-		}
-
-		if ((additionalBankNeeded > 0) && ((additionalBankNeeded + bidder.getBankBalance()) >= maxProxyBid))
-			bidder.depositCashToBank(additionalBankNeeded);
-	}
-
-	// transfer money from player to a named account to prevent them from moving it somewhere else during the transaction
-	// Resolve bug where player can transfer from their bank during an auction transaction and get things for free
-	// as well as cause the seller to not receive any money
-	if( errorCode == ar_OK && !transferFromBankToCommoditiesNamedAccount(bidder.getNetworkId(), maxProxyBid) )
-	{
 		errorCode = ar_NOT_ENOUGH_MONEY;
 	}
 
@@ -2301,8 +2315,9 @@ void CommoditiesMarket::onAddBid(int32 result, NetworkId const &itemId, NetworkI
 				itemId);
 		}
 	}
-	else
+	else if (newBidMaxProxy > 0)
 	{
+		// A listing forcibly removed after authorization can have funds in escrow.
 		transferToBankFromCommoditiesNamedAccount(newBidPlayerId, newBidMaxProxy, errorReason);
 	}
 

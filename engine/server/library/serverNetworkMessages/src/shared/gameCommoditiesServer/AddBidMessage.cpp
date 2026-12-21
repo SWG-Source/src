@@ -2,7 +2,7 @@
 #include "AddBidMessage.h"
 
 AddBidMessage::AddBidMessage(Archive::ReadIterator & source) :
-GameNetworkMessage("AddBidMessage"),
+GameNetworkMessage("ValidateBidMessage"),
 m_responseId(),
 m_trackId(),
 m_auctionId(),
@@ -29,7 +29,7 @@ AddBidMessage::AddBidMessage(
 		int maxProxyBid,
 		const std::string & playerName
 ) :
-GameNetworkMessage("AddBidMessage"),
+GameNetworkMessage("ValidateBidMessage"),
 m_responseId(requestId),
 m_trackId(0),
 m_auctionId(auctionId),

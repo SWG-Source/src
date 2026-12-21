@@ -68,6 +68,7 @@ void GameServerConnection::onConnectionClosed()
 {
 	//REPORT_LOG("GameServerConnection", ("Connection with GameServer has closed\n"));
 
+	AuctionMarket::getInstance().ReleaseBids(m_gameServerId);
 	CommodityServer::getInstance().removeGameServer(m_gameServerId);
 	DEBUG_REPORT_LOG(true, ("[Commodities Server] : Game Server %d disconnected\n", m_gameServerId));
 }
@@ -110,7 +111,15 @@ void GameServerConnection::onReceive(const Archive::ByteStream & message)
 			AuctionMarket::getInstance().AddAuction(message);
 			break;
 		}
-		case constcrc("AddBidMessage") :
+		case constcrc("AuctionBidFunded") :
+		case constcrc("AuctionBidDeclined") :
+		{
+			GenericValueTypeMessage<std::pair<NetworkId, int> > reply(ri);
+			AuctionMarket::getInstance().FinishBidFunding(m_gameServerId, reply.getValue().first,
+				reply.getValue().second, messageType == constcrc("AuctionBidFunded"));
+			break;
+		}
+		case constcrc("ValidateBidMessage") :
 		{
 			DEBUG_REPORT_LOG(m_showAllDebugInfo, ("[Commodities Server] : Received message AddBidMessage from game server id: %d.\n", m_gameServerId ));
 			AddBidMessage message(ri);
