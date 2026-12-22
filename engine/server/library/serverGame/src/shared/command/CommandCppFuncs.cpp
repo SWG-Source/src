@@ -2516,6 +2516,21 @@ static void commandFuncSetOwner(Command const &, NetworkId const &actor, Network
 
 // ----------------------------------------------------------------------
 
+// On the ground the visible target is a hull, but mixed duel flags and
+// notifications belong to the two characters. Resolve again for each command.
+static TangibleObject * getDuelTarget(CreatureObject const & actor, NetworkId const & target)
+{
+	TangibleObject * const object = dynamic_cast<TangibleObject *>(NetworkIdManager::getObjectById(target));
+	ShipObject * const ship = object ? object->asShipObject() : nullptr;
+	if (!ship || !ship->isAtmosphericPlayerShip() || ShipObject::getContainingShipObject(&actor))
+		return object;
+
+	CreatureObject * const owner = dynamic_cast<CreatureObject *>(NetworkIdManager::getObjectById(ship->getOwnerId()));
+	return owner && ShipObject::getContainingShipObject(owner) == ship ? owner : nullptr;
+}
+
+// ----------------------------------------------------------------------
+
 static void resolveDuelParticipants(CreatureObject &actor, TangibleObject &target, TangibleObject *&actorFlagObj, CreatureObject *&targetMessageObj)
 {
 	ShipObject * const targetShip = target.asShipObject();
@@ -2554,7 +2569,7 @@ static void commandFuncDuel(Command const &, NetworkId const &actor, NetworkId c
 	if (target != NetworkId::cms_invalid && target != actor)
 	{
 		CreatureObject * const actorObj = dynamic_cast<CreatureObject *>(NetworkIdManager::getObjectById(actor));
-		TangibleObject * const targetObj = dynamic_cast<TangibleObject *>(NetworkIdManager::getObjectById(target));
+		TangibleObject * const targetObj = actorObj ? getDuelTarget(*actorObj, target) : nullptr;
 		if (actorObj && targetObj)
 		{
 			TangibleObject *actorFlagObj = 0;
@@ -2619,7 +2634,7 @@ static void commandFuncDuel(Command const &, NetworkId const &actor, NetworkId c
 					{
 						ScriptParams params;
 						params.addParam(actor);
-						params.addParam(target);
+						params.addParam(targetObj->getNetworkId());
 						if (serverActor->getScriptObject())
 						{
 							IGNORE_RETURN(serverActor->getScriptObject()->trigAllScripts(Scripting::TRIG_ON_DUEL_START, params));
@@ -2631,7 +2646,7 @@ static void commandFuncDuel(Command const &, NetworkId const &actor, NetworkId c
 					{
 						ScriptParams params;
 						params.addParam(actor);
-						params.addParam(target);
+						params.addParam(targetObj->getNetworkId());
 						if (serverTarget->getScriptObject())
 						{
 							IGNORE_RETURN(serverTarget->getScriptObject()->trigAllScripts(Scripting::TRIG_ON_DUEL_START, params));
@@ -2648,7 +2663,7 @@ static void commandFuncDuel(Command const &, NetworkId const &actor, NetworkId c
 					{
 						ScriptParams params;
 						params.addParam(actor);
-						params.addParam(target);
+						params.addParam(targetObj->getNetworkId());
 						if (serverActor->getScriptObject())
 						{
 							if (serverActor->getScriptObject()->trigAllScripts(Scripting::TRIG_ON_DUEL_REQUEST, params) == SCRIPT_OVERRIDE)
@@ -2661,7 +2676,7 @@ static void commandFuncDuel(Command const &, NetworkId const &actor, NetworkId c
 					{
 						ScriptParams params;
 						params.addParam(actor);
-						params.addParam(target);
+						params.addParam(targetObj->getNetworkId());
 						if (serverTarget->getScriptObject())
 						{
 							if (serverTarget->getScriptObject()->trigAllScripts(Scripting::TRIG_ON_DUEL_REQUEST, params) == SCRIPT_OVERRIDE)
@@ -2685,7 +2700,7 @@ static void commandFuncEndDuel(Command const &, NetworkId const &actor, NetworkI
 	if (target != NetworkId::cms_invalid)
 	{
 		CreatureObject * const actorObj = dynamic_cast<CreatureObject *>(NetworkIdManager::getObjectById(actor));
-		TangibleObject * const targetObj = dynamic_cast<TangibleObject *>(NetworkIdManager::getObjectById(target));
+		TangibleObject * const targetObj = actorObj ? getDuelTarget(*actorObj, target) : nullptr;
 		if (actorObj && targetObj)
 		{
 			TangibleObject *actorFlagObj = 0;

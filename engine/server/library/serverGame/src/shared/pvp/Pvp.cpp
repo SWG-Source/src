@@ -450,6 +450,29 @@ Pvp::FactionId Pvp::getApparantFaction(FactionId viewerFaction, TangibleObject c
 
 bool Pvp::isDuelingAllowed(TangibleObject const &actor, TangibleObject const &target)
 {
+	// In an atmospheric ground/ship duel the flags belong to the players,
+	// but the hull supplies the owner's current world position and region.
+	// Neither a cached preflight region nor an unprocessed boundary crossing
+	// should decide whether a challenge can start or be accepted.
+	CreatureObject const * const a = actor.asCreatureObject();
+	CreatureObject const * const b = target.asCreatureObject();
+	if (a && b && !ServerWorld::isSpaceScene())
+	{
+		ShipObject const * const first = ShipObject::getContainingShipObject(a);
+		ShipObject const * const second = ShipObject::getContainingShipObject(b);
+		if ((first != nullptr) != (second != nullptr))
+		{
+			ShipObject const & ship = first ? *first : *second;
+			CreatureObject const & owner = first ? *a : *b;
+			CreatureObject const & ground = first ? *b : *a;
+			return !ConfigServerGame::getPvpDisableCombat() && ship.isAtmosphericPlayerShip()
+				&& ship.getOwnerId() == owner.getNetworkId() && ground.isInWorld()
+				&& PvpInternal::isPlayer(owner) && PvpInternal::isPlayer(ground)
+				&& !owner.isInTutorial() && !ground.isInTutorial()
+				&& !PvpInternal::getPvpRegion(ship) && !PvpInternal::getPvpRegion(ground);
+		}
+	}
+
 	return PvpInternal::getRuleSet(actor, target).isDuelingAllowed(actor, target);
 }
 
