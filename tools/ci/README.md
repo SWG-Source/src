@@ -1,12 +1,14 @@
 # Server regression CI
 
-Both workflows check out the submitted PR **head SHA**, not a fresh clone of
-upstream and not GitHub's synthetic merge commit. They run for PRs targeting
-`master` or `64-bit-types`, on the `ci/server-regressions` review branch, and
-by manual dispatch. This tests the head in isolation; it is not a merge-conflict
-or merge-result check. Artifacts record `git rev-parse HEAD`, logs and compiler
-or container identity. Shell pipelines use Bash `pipefail`, so `tee` cannot
-hide a compiler or test failure. Tokens have read-only repository permission.
+Both workflows run on pushes to `master`, pull requests targeting `master`,
+and manual dispatch. The [portable suite](../../.github/workflows/server-regressions.yml)
+tests both 32-bit and 64-bit code. The [legacy build](../../.github/workflows/compile-src.yml)
+compiles the full 32-bit server.
+
+Pull requests test the submitted **head SHA** in isolation. Pushes and manual
+runs test the event's commit. Artifacts record `git rev-parse HEAD`, logs and
+compiler or container identity. Shell pipelines use Bash `pipefail`, so `tee`
+cannot hide a compiler or test failure. Tokens have read-only repository permission.
 
 ## Portable matrix
 
