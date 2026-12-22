@@ -366,6 +366,7 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_damageAggroImmune(false),
 	m_turretWeaponIndices(new BitArray),
 	m_movementPercent(1.0f),
+	m_recoveryPhase(RecoveryPhase::None),
 	m_invulnerabilityTimer(0.f),
 	m_lastAtmosphericProtectionSecond(-1),
 	m_boosterAvailableTimer(new Timer(0.0f)),
@@ -814,6 +815,17 @@ void ShipObject::onLoadingScreenComplete()
 {
 	TangibleObject::onLoadingScreenComplete();
 
+	if (m_recoveryPhase != RecoveryPhase::None)
+	{
+		// Only the first completion for this recovery starts the connected interval.
+		if (m_recoveryPhase == RecoveryPhase::Loading && m_invulnerabilityTimer > 0.f)
+		{
+			setInvulnerabilityTimer(ConfigServerGame::getShipLoadInvulnerableTimeWithClient());
+			m_recoveryPhase = RecoveryPhase::Ready;
+		}
+		return;
+	}
+
 	if (isInvulnerable() && (ServerWorld::isSpaceScene() || !getObjVars().hasItem("atmosphericFlight.active")))
 		setInvulnerabilityTimer(ConfigServerGame::getShipLoadInvulnerableTimeWithClient());
 }
@@ -995,6 +1007,8 @@ float ShipObject::alter(float const elapsedTime)
 	{
 		PvpUpdateObserver o(this, Archive::ADOO_generic);
 		m_invulnerabilityTimer = std::max(0.f, m_invulnerabilityTimer-elapsedTime);
+		if (m_invulnerabilityTimer == 0.f)
+			m_recoveryPhase = RecoveryPhase::None;
 		if (isPlayerShip() && !ServerWorld::isSpaceScene() && getObjVars().hasItem("atmosphericFlight.active"))
 		{
 			CreatureObject const * const pilot = getPilot();
@@ -2677,11 +2691,24 @@ float ShipObject::getMovementPercent() const
 
 // ----------------------------------------------------------------------
 
+void ShipObject::beginSpaceRecoveryProtection()
+{
+	// A same-zone respawn reloads the pilot without re-adding the hull to the world.
+	if (!ServerWorld::isSpaceScene() || !isAuthoritative() || !isPlayerShip() || !getPilot())
+		return;
+
+	setInvulnerabilityTimer(ConfigServerGame::getShipLoadInvulnerableTimeWithoutClient());
+	m_recoveryPhase = RecoveryPhase::Loading;
+}
+
+// ----------------------------------------------------------------------
+
 void ShipObject::setInvulnerabilityTimer(float duration)
 {
 	//note: this isn't really a warning but an FYI - in the case of the falcon for the npe instance, it is always invulnerable
 	DEBUG_REPORT_LOG(true, ("Setting ship invulnerability timer for %s to %g\n", getDebugInformation().c_str(), duration));
 	PvpUpdateObserver o(this, Archive::ADOO_generic);
+	m_recoveryPhase = RecoveryPhase::None;
 	m_invulnerabilityTimer = duration;
 	m_lastAtmosphericProtectionSecond = -1;
 }

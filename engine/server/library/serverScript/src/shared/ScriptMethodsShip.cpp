@@ -321,6 +321,7 @@ namespace ScriptMethodsShipNamespace
 	jboolean     JNICALL removeDroidControlDeviceFromShip             (JNIEnv * env, jobject self, jlong jship);
 	jlong        JNICALL launchShipFromHangar                         (JNIEnv * env, jobject self, jlong jshipId, jstring templateToSpawn, jobject deltaFromHangarHardpoint);
 	void         JNICALL commPlayers                                  (JNIEnv * env, jobject self, jlong jtaunter, jstring appearanceOverloadServerTemplate, jstring soundeffect, jfloat duration, jlongArray jplayers, jstring jtauntOob, jboolean chronicles);
+	void         JNICALL beginShipRecoveryProtection(JNIEnv * env, jobject self, jlong ship);
 	void         JNICALL handleShipDestruction(JNIEnv * env, jobject self, jlong ship, jfloat severity);
 	void         JNICALL handleShipComponentDestruction(JNIEnv * env, jobject self, jlong ship, jint chassisSlot, jfloat severity);
 	jboolean     JNICALL setShipInternalDamageOverTime(JNIEnv * env, jobject self, jlong ship, jint chassisSlot, jfloat damageRate, jfloat damageThreshold);
@@ -414,6 +415,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_getShipActualYawRateMaximumDegrees",          "(J)F",      getShipActualYawRateMaximumDegrees),
 	JF("_getShipActualRollRateMaximumDegrees",         "(J)F",      getShipActualRollRateMaximumDegrees),
 	JF("_getShipActualSpeedMaximum",                   "(J)F",      getShipActualSpeedMaximum),
+	JF("_beginShipRecoveryProtection", "(J)V", beginShipRecoveryProtection),
 	JF("_handleShipDestruction", "(JF)V", handleShipDestruction),
 	JF("_handleShipComponentDestruction", "(JIF)V", handleShipComponentDestruction),
 	JF("_setShipInternalDamageOverTime", "(JIFF)Z", setShipInternalDamageOverTime),
@@ -3212,6 +3214,18 @@ jlong JNICALL ScriptMethodsShipNamespace::launchShipFromHangar(JNIEnv *env, jobj
 		newShip->addToWorld();
 
 	return netId.getValue();
+}
+
+//----------------------------------------------------------------------
+
+void JNICALL ScriptMethodsShipNamespace::beginShipRecoveryProtection(JNIEnv * env, jobject /*self*/, jlong jship)
+{
+	if (!verifyShipsEnabled())
+		return;
+
+	ShipObject * const ship = JavaLibrary::getShipThrow(env, jship, "beginShipRecoveryProtection(): invalid ship", false);
+	if (ship)
+		ship->beginSpaceRecoveryProtection();
 }
 
 //----------------------------------------------------------------------

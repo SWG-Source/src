@@ -442,6 +442,7 @@ public:
 
 	Vector getInterceptPosition(float timeDelta) const;
 
+	void beginSpaceRecoveryProtection();
 	void setInvulnerabilityTimer(float duration);
 	virtual bool isInvulnerable() const;
 	virtual void handleCMessageTo(MessageToPayload const &message);
@@ -657,6 +658,8 @@ private:
 	bool m_damageAggroImmune;
 	BitArray * const m_turretWeaponIndices;
 	float m_movementPercent;
+	enum class RecoveryPhase { None, Loading, Ready };
+	RecoveryPhase m_recoveryPhase;
 	float m_invulnerabilityTimer;
 	int m_lastAtmosphericProtectionSecond;
 	Timer * m_boosterAvailableTimer;
