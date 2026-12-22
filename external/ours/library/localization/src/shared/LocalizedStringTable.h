@@ -18,6 +18,7 @@
 #pragma warning (disable:4786)
 #endif
 
+#include <cstdint>
 #include "Unicode.h"
 #include "LocalizedString.h"
 
