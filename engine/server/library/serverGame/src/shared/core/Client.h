@@ -143,6 +143,9 @@ public:
 
     bool isControlled(NetworkId const &id) const;
 
+    NetworkId const &getPortableBazaarId() const { return m_portableBazaarId; }
+    void confirmMarketOpen(NetworkId const &market, bool portable);
+
     bool isGod() const;
 
     int getGodLevel() const;
@@ -255,6 +258,8 @@ private:
     std::string m_accountName;
     Unicode::String m_characterName;
     NetworkId m_characterObjectId;
+    NetworkId m_requestedMarketId;
+    NetworkId m_portableBazaarId;
     ConnectionServerConnection *m_connection;
     std::vector<ServerObject *> m_controlledObjects;
     int m_godLevel;

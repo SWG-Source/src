@@ -188,7 +188,8 @@ uint64_t                        Client::sm_outgoingBytesMap_Worktime = 0; // tim
 
 Client::Client(ConnectionServerConnection &connection, const NetworkId &characterObjectId, const std::string &accountName, const std::string &ipAddr, bool isSecure, bool isSkipLoadScreen, unsigned int stationId, std::set <NetworkId> const &observedObjects, uint32 gameFeatures, uint32 subscriptionFeatures, AccountFeatureIdList const &accountFeatureIds, unsigned int entitlementTotalTime, unsigned int entitlementEntitledTime, unsigned int entitlementTotalTimeSinceLastLogin, unsigned int entitlementEntitledTimeSinceLastLogin, int buddyPoints, std::vector <std::pair<NetworkId, std::string>> const &consumedRewardEvents, std::vector <std::pair<NetworkId, std::string>> const &claimedRewardItems, bool usingAdminLogin, CombatDataTable::CombatSpamFilterType combatSpamFilter, int combatSpamRangeSquaredFilter, int furnitureRotationDegree, bool hasUnoccupiedJediSlot, bool isJediSlotCharacter, bool sendToStarport)
         : MessageDispatch::Receiver(), MessageDispatch::Emitter(), m_accountName(accountName), m_characterName(),
-          m_characterObjectId(characterObjectId), m_connection(&connection), m_controlledObjects(), m_godLevel(0),
+          m_characterObjectId(characterObjectId), m_requestedMarketId(NetworkId::cms_invalid),
+          m_portableBazaarId(NetworkId::cms_invalid), m_connection(&connection), m_controlledObjects(), m_godLevel(0),
           m_godMode(false), m_godValidated(false), m_ipAddress(ipAddr), m_isReady(false), m_isSecure(isSecure),
           m_isSkipLoadScreen(isSkipLoadScreen), m_primaryControlledObject(NetworkId::cms_invalid), destroyNotifier(),
           m_observing(), m_openedContainers(), m_watchedByList(),
@@ -1269,6 +1270,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
                 //-----------------------------------------------------------------
 
             case constcrc("AcceptAuctionMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 AcceptAuctionMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
@@ -1284,6 +1287,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("BidAuctionMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 BidAuctionMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
@@ -1300,6 +1305,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("CancelLiveAuctionMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 CancelLiveAuctionMessage m(ri);
 
@@ -1317,6 +1324,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("CreateAuctionMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 CreateAuctionMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
@@ -1335,6 +1344,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("CreateImmediateAuctionMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 CreateImmediateAuctionMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
@@ -1356,6 +1367,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("RelistItemsFromStockMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 GenericValueTypeMessage < std::pair < std::pair < std::vector < NetworkId > , std::vector <
                                                                                               Unicode::String > >, int >
@@ -1384,6 +1397,8 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
 
             case constcrc("RetrieveAuctionItemMessage") : {
+                if (m_portableBazaarId.isValid())
+                    break;
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 RetrieveAuctionItemMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
@@ -1434,6 +1449,7 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
                 IsVendorOwnerMessage m(ri);
                 CreatureObject *playerObject = safe_cast<CreatureObject *>(getCharacterObject());
                 if (playerObject) {
+                    m_requestedMarketId = m.getContainerId();
                     CommoditiesMarket::isVendorOwner(*playerObject, m.getContainerId());
                 }
                 break;
@@ -1841,6 +1857,14 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
 }
 
 //-----------------------------------------------------------------------
+
+void Client::confirmMarketOpen(NetworkId const &market, bool portable) {
+    // A delayed fixed-terminal reply must not change a newer portable view.
+    if (market.isValid() && market == m_requestedMarketId) {
+        m_portableBazaarId = portable ? market : NetworkId::cms_invalid;
+        m_requestedMarketId = NetworkId::cms_invalid;
+    }
+}
 
 void Client::receiveMessage(const MessageDispatch::Emitter &source, const MessageDispatch::MessageBase &message) {
     UNREF(source);

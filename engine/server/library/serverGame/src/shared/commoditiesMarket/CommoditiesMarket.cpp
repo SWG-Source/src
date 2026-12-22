@@ -79,6 +79,7 @@
 #include "sharedObject/SlottedContainer.h"
 #include "sharedObject/VolumeContainer.h"
 #include <cinttypes>
+#include <cstring>
 
 //----------------------------------------------------------------------
 
@@ -689,7 +690,30 @@ static void transferBank(const NetworkId &source, const NetworkId &dest, int32 a
 
 // ======================================================================
 
-static std::string getLocationString(const ServerObject &container)
+static bool isPortableBazaar(ServerObject const &terminal)
+{
+	return std::strcmp(terminal.getTemplateName(), "object/tangible/terminal/portable_bazaar_terminal.iff") == 0;
+}
+
+// World and building-cell placements retain their existing market behavior.
+static bool usesPortableInventoryRules(ServerObject const &terminal)
+{
+	if (!isPortableBazaar(terminal))
+		return false;
+	if (!terminal.isInWorld())
+		return true;
+
+	ServerObject const * const parent = safe_cast<ServerObject const *>(ContainerInterface::getContainedByObject(terminal));
+	return parent && !parent->asCellObject();
+}
+
+static bool carriesPortableBazaar(CreatureObject const &player, ServerObject const &terminal)
+{
+	ServerObject const * const inventory = player.getInventory();
+	return inventory && isPortableBazaar(terminal) && terminal.isContainedBy(*inventory, true);
+}
+
+static std::string getLocationString(const ServerObject &container, CreatureObject const *holder = nullptr)
 {
 	ServerObject *auctionContainer = const_cast<ServerObject *>(&container);
 	//std::string ret(auctionContainer->getNetworkId().getValueString());
@@ -723,7 +747,7 @@ static std::string getLocationString(const ServerObject &container)
 			"." + auctionContainer->getNetworkId().getValueString();
 	}
 
-	const Vector & pos_w = auctionContainer->findPosition_w();
+	const Vector & pos_w = holder ? holder->findPosition_w() : auctionContainer->findPosition_w();
 	Region * const r = const_cast<Region *>(RegionMaster::getSmallestVisibleRegionAtPoint(planet->getName(), pos_w.x, pos_w.z));
 
 	std::string regionName;
@@ -2018,9 +2042,14 @@ void CommoditiesMarket::auctionQueryHeaders(
 
 	ServerObject * const auctionContainer = safe_cast<ServerObject*>(NetworkIdManager::getObjectById(container));
 
-	if (!auctionContainer)
+	// Recheck the current view and possession here, including when a queued search is dispatched.
+	Client * const client = who.getClient();
+	bool const portable = auctionContainer && usesPortableInventoryRules(*auctionContainer);
+	bool const browsing = client && client->getPortableBazaarId().isValid();
+	if (!auctionContainer || portable != browsing ||
+		(portable && (client->getPortableBazaarId() != container || !carriesPortableBazaar(who, *auctionContainer) ||
+			type != AuctionQueryHeadersMessage::AST_ByAll || locationSearchType != AuctionQueryHeadersMessage::ALS_Galaxy || searchMyVendorsOnly)))
 	{
-		Client * const client = who.getClient();
 		if (client)
 		{
 			static std::vector<Auction::ItemDataHeader> auctionDataVector;
@@ -2029,7 +2058,7 @@ void CommoditiesMarket::auctionQueryHeaders(
 		}
 		return;
 	}
-	else
+	else if (!portable)
 	{
 		ScriptParams params;
 		params.clear();
@@ -2126,6 +2155,13 @@ void CommoditiesMarket::getAuctionDetails(CreatureObject &who, const NetworkId &
 {
 	if (!ConfigServerGame::getCommoditiesMarketEnabled())
 		return;
+	Client * const client = who.getClient();
+	if (client && client->getPortableBazaarId().isValid())
+	{
+		ServerObject const * const terminal = dynamic_cast<ServerObject const *>(NetworkIdManager::getObjectById(client->getPortableBazaarId()));
+		if (!terminal || !carriesPortableBazaar(who, *terminal))
+			return;
+	}
 	if (s_market)
 	{
 		s_market->GetItemDetails(0, who.getNetworkId(), itemId);
@@ -2227,6 +2263,21 @@ void CommoditiesMarket::isVendorOwner(CreatureObject &who, const NetworkId &cont
 	ServerObject *container = safe_cast<ServerObject*>(NetworkIdManager::getObjectById(containerId));
 	if (container)
 	{
+		if (usesPortableInventoryRules(*container))
+		{
+			// A carried terminal has no store of its own. Identify it directly, without registering a market.
+			Client * const client = who.getClient();
+			if (client)
+			{
+				bool const carried = carriesPortableBazaar(who, *container);
+				if (carried)
+					client->confirmMarketOpen(containerId, true);
+				IsVendorOwnerResponseMessage const response(containerId, carried ? getLocationString(*container, &who) : std::string(),
+					IsVendorOwnerResponseMessage::vor_HasNoOwner, carried ? ar_OK : ar_INVALID_ITEM_ID, Auction::maxPageSize);
+				client->send(response, true);
+			}
+			return;
+		}
 		if (s_market)
 		{
 			s_market->GetVendorOwner(who.getNetworkId(), getLocationString(*container));
@@ -2828,7 +2879,11 @@ void CommoditiesMarket::onIsVendorOwner(const NetworkId & requesterId, const Net
 	{
 		Client * const client = player->getClient();
 		if (client)
+		{
+			if (resultCode == ar_OK)
+				client->confirmMarketOpen(resultContainer, false);
 			client->send(message, true);
+		}
 	}
 }
 
