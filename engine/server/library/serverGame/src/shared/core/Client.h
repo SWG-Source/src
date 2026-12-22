@@ -216,6 +216,8 @@ public:
 
     void resetIdleTime();
 
+    unsigned long getIdleSeconds() const;
+
     bool idledTooLong() const;
 
     void handleIdleDisconnect() const;

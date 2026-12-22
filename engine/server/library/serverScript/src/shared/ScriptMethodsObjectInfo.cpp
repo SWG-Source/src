@@ -13,6 +13,9 @@
 #include "UnicodeUtils.h"
 #include "serverGame/AiCreatureController.h"
 #include "serverGame/BuildingObject.h"
+#include "serverGame/CellPermissions.h"
+#include "serverGame/Client.h"
+#include "serverGame/Pvp.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureController.h"
 #include "serverGame/CreatureObject.h"
@@ -112,6 +115,9 @@ namespace ScriptMethodsObjectInfoNamespace
 	jboolean     JNICALL isMob(JNIEnv *env, jobject self, jlong target);
 	jboolean     JNICALL isTangible(JNIEnv *env, jobject self, jlong target);
 	jboolean     JNICALL isPlayer(JNIEnv *env, jobject self, jlong target);
+	jint         JNICALL getPlayerIdleSeconds(JNIEnv *, jobject, jlong player);
+	jboolean     JNICALL permitsFlaggedPlayers(JNIEnv *, jobject, jlong building);
+	jboolean     JNICALL bountyDroidEntryDenied(JNIEnv *, jobject, jlong hunter, jboolean isPublic, jboolean allowFlagged, jobjectArray entries);
 	jboolean     JNICALL isAwayFromKeyBoard(JNIEnv *env, jobject self, jlong player);
 	jint         JNICALL getObjType(JNIEnv *env, jobject self, jlong target);
 	jstring      JNICALL getTemplateId(JNIEnv *env, jobject self, jlong target);
@@ -343,6 +349,9 @@ const JNINativeMethod NATIVES[] = {
 	JF("_isMob", "(J)Z", isMob),
 	JF("_isTangible", "(J)Z", isTangible),
 	JF("_isPlayer", "(J)Z", isPlayer),
+	JF("_getPlayerIdleSeconds", "(J)I", getPlayerIdleSeconds),
+	JF("_permitsFlaggedPlayers", "(J)Z", permitsFlaggedPlayers),
+	JF("_bountyDroidEntryDenied", "(JZZ[Ljava/lang/String;)Z", bountyDroidEntryDenied),
 	JF("_isAwayFromKeyBoard", "(J)Z", isAwayFromKeyBoard),
 	JF("_getObjType", "(J)I", getObjType),
 	JF("_getLookAtTarget", "(J)J", getLookAtTarget),
@@ -1433,6 +1442,38 @@ jboolean JNICALL ScriptMethodsObjectInfoNamespace::isPlayer(JNIEnv *env, jobject
 
 	return JNI_FALSE;
 }	// JavaLibrary::isPlayer
+
+jint JNICALL ScriptMethodsObjectInfoNamespace::getPlayerIdleSeconds(JNIEnv *, jobject, jlong player)
+{
+	CreatureObject * creature = nullptr;
+	if (!JavaLibrary::getObject(player, creature) || !creature->getClient())
+		return -1;
+	return static_cast<jint>(creature->getClient()->getIdleSeconds());
+}
+
+jboolean JNICALL ScriptMethodsObjectInfoNamespace::permitsFlaggedPlayers(JNIEnv *, jobject, jlong building)
+{
+	BuildingObject * structure = nullptr;
+	return JavaLibrary::getObject(building, structure) && structure->playersWithAlignedEnemyFlagsAllowed();
+}
+
+// Evaluate the building's snapshot on the hunter's server. The target server
+// cannot reliably resolve the hunter's guild, account, faction or combat flags.
+jboolean JNICALL ScriptMethodsObjectInfoNamespace::bountyDroidEntryDenied(JNIEnv *, jobject, jlong hunter, jboolean isPublic, jboolean allowFlagged, jobjectArray entries)
+{
+	CreatureObject * creature = nullptr;
+	if (!JavaLibrary::getObject(hunter, creature) || !creature->getClient())
+		return JNI_FALSE;
+	if (!allowFlagged && (Pvp::hasAnyAlignedTimedEnemyFlag(*creature) || Pvp::hasAnyBountyDuelEnemyFlag(*creature)))
+		return JNI_TRUE;
+
+	std::vector<std::string> names;
+	if (entries && !ScriptConversion::convert(entries, names))
+		return JNI_FALSE;
+	CellPermissions::PermissionList const list(names.begin(), names.end());
+	bool const listed = CellPermissions::isOnList(list, *creature);
+	return isPublic ? listed : !listed;
+}
 
 /**
  * Returns if the player is AFK

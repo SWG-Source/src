@@ -2209,9 +2209,14 @@ void Client::resetIdleTime() {
 
 //-----------------------------------------------------------------------
 
+unsigned long Client::getIdleSeconds() const {
+    return ServerClock::getInstance().getGameTimeSeconds() - m_lastNonIdleTime;
+}
+
+//-----------------------------------------------------------------------
+
 bool Client::idledTooLong() const {
-    return ServerClock::getInstance().getGameTimeSeconds() - m_lastNonIdleTime >
-           ConfigServerGame::getIdleLogoutTimeSec();
+    return getIdleSeconds() > ConfigServerGame::getIdleLogoutTimeSec();
 }
 
 //-----------------------------------------------------------------------
