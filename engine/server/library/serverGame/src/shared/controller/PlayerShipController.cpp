@@ -230,6 +230,8 @@ void PlayerShipController::onClientReady()
 
 void PlayerShipController::onClientLost()
 {
+	if (ShipObject * const owner = getShipOwner())
+		owner->clearAtmosphericMotionHandoff();
 	m_yawPosition = 0.f;
 	m_pitchPosition = 0.f;
 	m_rollPosition = 0.f;
@@ -264,6 +266,8 @@ void PlayerShipController::receiveTransform(ShipUpdateTransformMessage const & s
 			teleport(m_lastVerifiedTransform, 0);
 		else
 		{
+			// An accepted stop is as significant as the first moving sample.
+			owner->clearAtmosphericMotionHandoff();
 			m_shipDynamicsModel->setTransform(transform);
 			m_shipDynamicsModel->setVelocity(velocity);
 
@@ -311,6 +315,11 @@ void PlayerShipController::teleport(Transform const &goal, ServerObject *goalObj
 {
 	ShipObject * const ship = NON_NULL(getShipOwner());
 	Client * const client = ship->getClient();
+
+	// A handoff sets the incoming proxy's transform before taking
+	// authority. An actual authoritative teleport supersedes it.
+	if (ship->isAuthoritative())
+		ship->clearAtmosphericMotionHandoff();
 
 	if (client && !goalObj)
 	{
@@ -619,6 +628,7 @@ void PlayerShipController::experiencedCollision()
 	ShipObject * const owner = getShipOwner();
 	if (owner != 0)
 	{
+		owner->clearAtmosphericMotionHandoff();
 		Client* client = owner->getClient();
 
 		if (client != 0)

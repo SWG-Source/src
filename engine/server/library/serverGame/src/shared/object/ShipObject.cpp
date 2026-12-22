@@ -52,6 +52,7 @@
 #include "sharedGame/SharedShipObjectTemplate.h"
 #include "sharedGame/ShipChassis.h"
 #include "sharedGame/ShipDynamicsModel.h"
+#include "sharedFoundation/Clock.h"
 #include "sharedGame/ShipComponentDescriptor.h"
 #include "sharedGame/ShipComponentFlags.h"
 #include "sharedGame/ShipComponentWeaponManager.h"
@@ -273,6 +274,7 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_motionVelocity(Vector::zero),
 	m_motionRates(Vector::zero),
 	m_pendingAtmosphericObservation(true),
+	m_lastMovingProxySampleMs(0),
 	m_slideDampener(0.f),
 	m_currentYaw(0.f),
 	m_currentPitch(0.f),
@@ -561,6 +563,7 @@ void ShipObject::virtualOnSetAuthority()
 
 void ShipObject::virtualOnReleaseAuthority()
 {
+	clearAtmosphericMotionHandoff();
 	m_atmosphericControlRestoreSecondsRemaining = 0.0f;
 	logAtmosphericFlightLifecycle("authority-released");
 
@@ -609,6 +612,7 @@ void ShipObject::onRemovingFromWorld()
 			pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
 			getLoadWith().getValueString().c_str()));
 	}
+	clearAtmosphericMotionHandoff();
 	m_pendingAtmosphericObservation = true;
 	if (isAuthoritative() && m_motionAuthority.get())
 		m_motionAuthority = 0;
@@ -2719,6 +2723,11 @@ bool ShipObject::hasAtmosphericProxyMotion() const
 
 void ShipObject::publishAtmosphericMotion(ShipDynamicsModel const & model)
 {
+	// Keep the old authority tag until the first real sample. Observers
+	// on other processes must not see an uninitialized stationary model.
+	if (awaitingAtmosphericPilotMotion())
+		return;
+	clearAtmosphericMotionHandoff();
 	m_motionAuthority = GameServer::getInstance().getProcessId();
 	m_motionTransform = model.getTransform();
 	m_motionVelocity = model.getVelocity();
@@ -2732,8 +2741,14 @@ void ShipObject::applyAtmosphericMotion()
 
 	// Keep observer data out of the flight model used to validate pilot input.
 	// A newly created volume immediately queries its owner's position.
+	if (m_motionVelocity.get() == Vector::zero)
+		clearAtmosphericMotionHandoff();
 	if (getTransform_o2p() != m_motionTransform.get())
+	{
+		if (m_motionVelocity.get() != Vector::zero)
+			m_lastMovingProxySampleMs = Clock::timeMs();
 		setTransform_o2p(m_motionTransform.get());
+	}
 	if (getCacheVersion() == 0 && !getNetworkTriggerVolume())
 		createFarNetworkUpdateVolume();
 
@@ -2791,6 +2806,27 @@ void ShipObject::observeAtmosphericShip(Client & client, bool retained)
 	client.send(message, true);
 }
 
+void ShipObject::clearAtmosphericMotionHandoff()
+{
+	m_lastMovingProxySampleMs = 0;
+}
+
+bool ShipObject::awaitingAtmosphericPilotMotion() const
+{
+	// The receiving controller starts stationary during its input resync.
+	// The remote controller predicts from the last real update. Never feed
+	// a made-up transform back into the simulation or extend the window on
+	// repeated frames. Allow at most four of the observed 5 Hz ground ticks.
+	if (!m_lastMovingProxySampleMs || !isAuthoritative() || !m_motionAuthority.get() ||
+		m_motionAuthority.get() == getAuthServerProcessId() || !getClient() ||
+		hasCondition(static_cast<int>(TangibleObject::C_docking)))
+		return false;
+
+	CreatureObject const * const pilot = getPilot();
+	return pilot && pilot->getClient() == getClient() &&
+		Clock::durationMs<uint64_t>(m_lastMovingProxySampleMs, Clock::timeMs()) < 800;
+}
+
 bool ShipObject::canSendObserverUpdate(uint16 & boundId)
 {
 	if (!isAtmosphericPlayerShip())
@@ -2810,7 +2846,7 @@ bool ShipObject::canSendObserverUpdate(uint16 & boundId)
 		boundId = id;
 		return false;
 	}
-	return !m_shipId.isDirty();
+	return !m_shipId.isDirty() && !awaitingAtmosphericPilotMotion();
 }
 
 // ----------------------------------------------------------------------

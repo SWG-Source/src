@@ -82,6 +82,7 @@ public:
 	void observeAtmosphericShip(Client & client, bool retained);
 	void publishAtmosphericMotion(ShipDynamicsModel const & model);
 	void applyAtmosphericMotion();
+	void clearAtmosphericMotionHandoff();
 	bool canSendObserverUpdate(uint16 & boundId);
 
 	virtual void hearText(ServerObject const &source, MessageQueueSpatialChat const &spatialChat, int chatMessageIndex);
@@ -534,6 +535,8 @@ private:
 	Archive::AutoDeltaVariable<Vector> m_motionVelocity;
 	Archive::AutoDeltaVariable<Vector> m_motionRates;
 	bool m_pendingAtmosphericObservation;
+	uint64_t m_lastMovingProxySampleMs;
+	bool awaitingAtmosphericPilotMotion() const;
 
 	//-- Engine system
 	Archive::AutoDeltaVariable<float> m_slideDampener;
