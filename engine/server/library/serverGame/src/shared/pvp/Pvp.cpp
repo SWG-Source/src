@@ -25,6 +25,7 @@
 #include "serverGame/RegionPvp.h"
 #include "serverGame/ServerUniverse.h"
 #include "serverGame/ServerWorld.h"
+#include "serverGame/ShipObject.h"
 #include "serverGame/TangibleObject.h"
 #include "sharedFoundation/CalendarTime.h"
 #include "sharedFoundation/ConfigFile.h"
@@ -470,7 +471,17 @@ void Pvp::getClientVisibleStatus(Client const &viewerClient, TangibleObject cons
 	if (ruleSet.canAttack(target, viewer))
 		flags |= PvpStatusFlags::CanAttackYou;
 	if (ruleSet.isEnemy(target, viewer))
-		flags |= PvpStatusFlags::IsEnemy;
+	{
+		// The ship rule checks only its second argument. Keep the radar flag
+		// symmetric during load protection without changing attack permissions.
+		ShipObject const * const viewerShip = viewer.asShipObject();
+		ShipObject const * const targetShip = target.asShipObject();
+		bool const loading = viewerShip && targetShip && ServerWorld::isSpaceScene() &&
+			viewerShip->isPlayerShip() && targetShip->isPlayerShip() &&
+			(viewerShip->hasLoadProtection() || targetShip->hasLoadProtection());
+		if (!loading)
+			flags |= PvpStatusFlags::IsEnemy;
+	}
 	if (ruleSet.canHelp(viewer, target))
 		flags |= PvpStatusFlags::YouCanHelp;
 

@@ -444,6 +444,7 @@ public:
 
 	void beginSpaceRecoveryProtection();
 	void setInvulnerabilityTimer(float duration);
+	bool hasLoadProtection() const { return m_invulnerabilityTimer > 0.f; }
 	virtual bool isInvulnerable() const;
 	virtual void handleCMessageTo(MessageToPayload const &message);
 
