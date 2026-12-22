@@ -669,7 +669,7 @@ bool ObserveTrackerNamespace::observe(Client &client, ServerObject &obj, std::se
 			obj.addPatrolPathObserver();
 
 		// If we're observing a ship that we're not controlling, we need to start receiving updates for it if it's capable of moving
-		ShipObject const * const ship = obj.asShipObject();
+		ShipObject * const ship = obj.asShipObject();
 		if (ship && !ship->isAlwaysStationary() && obj.getClient() != &client)
 			ShipClientUpdateTracker::queueForUpdate(client, *ship);
 
@@ -677,6 +677,14 @@ bool ObserveTrackerNamespace::observe(Client &client, ServerObject &obj, std::se
 		// for baselines to be sent.
 		if (isVisible && (!oldObserveList || oldObserveList->find(obj.getNetworkId()) == oldObserveList->end()))
 			obj.sendCreateAndBaselinesToClient(client);
+
+		if (ship && isVisible && obj.getSendToClient() && !obj.isBeingDestroyed() && ship->isAtmosphericPlayerShip())
+		{
+			// A retained object or a cancelled destroy gets no fresh baseline.
+			std::vector<Watcher<Client> > * const pending = BaselineDistributionListPool::get(obj, false);
+			bool const retained = !pending || std::find(pending->begin(), pending->end(), static_cast<Client const *>(&client)) == pending->end();
+			ship->observeAtmosphericShip(client, retained);
+		}
 	}
 
 	CreatureObject * const creatureObj = obj.asCreatureObject();

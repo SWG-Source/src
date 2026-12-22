@@ -44,7 +44,8 @@ namespace ShipClientUpdateTrackerNamespace
 	public:
 		ClientShipEntry(unsigned int priority, ShipObject const &ship) :
 			m_priority(priority),
-			m_ship(ship)
+			m_ship(ship),
+			m_boundId(0)
 		{
 		}
 
@@ -57,6 +58,9 @@ namespace ShipClientUpdateTrackerNamespace
 		{
 			return m_priority;
 		}
+
+		void resetBinding() { m_boundId = 0; }
+		bool canSendUpdate(ShipObject & ship) { return ship.canSendObserverUpdate(m_boundId); }
 
 		ShipObject *getShip() const
 		{
@@ -74,6 +78,7 @@ namespace ShipClientUpdateTrackerNamespace
 	private:
 		unsigned int m_priority;
 		CachedNetworkId m_ship;
+		uint16 m_boundId;
 	};
 
 	// ----------------------------------------------------------------------
@@ -194,7 +199,7 @@ void ShipClientUpdateTracker::update(float elapsedTime) // static
 			    && ship->isInWorld()
 			    && ObserveTracker::isObserving(*client, *ship))
 			{
-				if (ship->isAuthoritative())
+				if (top->canSendUpdate(*ship))
 				{
 					ServerObject const * const characterObject = client->getCharacterObject();
 					if (characterObject)
@@ -287,16 +292,17 @@ void ShipClientUpdateTracker::update(float elapsedTime) // static
 			Archive::put(bs, s_sutmByteStreamLength);
 			Archive::put(bs, static_cast<unsigned short>(5/*sutmMemberCount*/));
 			Archive::put(bs, s_sutmname.getCrc());
-			Archive::put(bs, ship->getShipId());
-			PackedTransform const packedTransform(controller->getTransform());
+			bool const proxy = !ship->isAuthoritative();
+			Archive::put(bs, proxy ? ship->m_shipId.get() : ship->getShipId());
+			PackedTransform const packedTransform(proxy ? ship->m_motionTransform.get() : controller->getTransform());
 			Archive::put(bs, packedTransform);
-			PackedVelocity const packedVelocity(controller->getVelocity());
+			PackedVelocity const packedVelocity(proxy ? ship->m_motionVelocity.get() : controller->getVelocity());
 			Archive::put(bs, packedVelocity);
-			PackedRotationRate const packedYawRate(controller->getYawRate());
+			PackedRotationRate const packedYawRate(proxy ? ship->m_motionRates.get().x : controller->getYawRate());
 			Archive::put(bs, packedYawRate);
-			PackedRotationRate const packedPitchRate(controller->getPitchRate());
+			PackedRotationRate const packedPitchRate(proxy ? ship->m_motionRates.get().y : controller->getPitchRate());
 			Archive::put(bs, packedPitchRate);
-			PackedRotationRate const packedRollRate(controller->getRollRate());
+			PackedRotationRate const packedRollRate(proxy ? ship->m_motionRates.get().z : controller->getRollRate());
 			Archive::put(bs, packedRollRate);
 			Archive::put(bs, (*j).first->getSyncStampLong());
 
@@ -318,6 +324,17 @@ void ShipClientUpdateTracker::queueForUpdate(Client &client, ShipObject const &s
 		{
 			updateInfo.updateQueue.push_back(new ClientShipEntry(updateInfo.getShipUpdatePriority(client, ship), ship));
 			std::push_heap(updateInfo.updateQueue.begin(), updateInfo.updateQueue.end(), compareClientShipEntryPriorities);
+		}
+		else if (ship.isAtmosphericPlayerShip())
+		{
+			// An observer can return before its old queue entry is popped.
+			// Keep its priority and allow the new binding the usual send pass.
+			for (ClientShipUpdateQueue::iterator i = updateInfo.updateQueue.begin(); i != updateInfo.updateQueue.end(); ++i)
+				if ((*i)->getShipNetworkId() == ship.getNetworkId())
+				{
+					(*i)->resetBinding();
+					break;
+				}
 		}
 	}
 } //lint !e1764 // used in a nonconst manner, even if lint doesn't believe so

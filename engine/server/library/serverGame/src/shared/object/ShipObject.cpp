@@ -51,12 +51,14 @@
 #include "sharedGame/NebulaManager.h"
 #include "sharedGame/SharedShipObjectTemplate.h"
 #include "sharedGame/ShipChassis.h"
+#include "sharedGame/ShipDynamicsModel.h"
 #include "sharedGame/ShipComponentDescriptor.h"
 #include "sharedGame/ShipComponentFlags.h"
 #include "sharedGame/ShipComponentWeaponManager.h"
 #include "sharedGame/ShipSlotIdManager.h"
 #include "sharedGame/ShipTurretManager.h"
 #include "sharedLog/Log.h"
+#include "sharedMathArchive/TransformArchive.h"
 #include "sharedNetworkMessages/DeltasMessage.h"
 #include "sharedNetworkMessages/MessageQueueGenericValueType.h"
 #include "sharedNetworkMessages/MessageQueueSpatialChat.h"
@@ -265,7 +267,12 @@ float const ShipObject::ms_powerPulsePeriodSecs = 1.5f;
 
 ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	TangibleObject(newTemplate),
-	m_shipId(0),
+	m_shipId(*this),
+	m_motionAuthority(0),
+	m_motionTransform(Transform::identity),
+	m_motionVelocity(Vector::zero),
+	m_motionRates(Vector::zero),
+	m_pendingAtmosphericObservation(true),
 	m_slideDampener(0.f),
 	m_currentYaw(0.f),
 	m_currentPitch(0.f),
@@ -380,6 +387,12 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 
 	//--
 	addMembersToPackages();
+	// Keep motion on the server-to-server, nonpersistent stream. A new
+	// proxy needs the latest sample even when a hovering ship is still.
+	addServerVariable_np(m_motionAuthority);
+	addServerVariable_np(m_motionTransform);
+	addServerVariable_np(m_motionVelocity);
+	addServerVariable_np(m_motionRates);
 
 	//-- Extract data from the ship data table
 	constructFromTemplate();
@@ -596,6 +609,9 @@ void ShipObject::onRemovingFromWorld()
 			pilot ? pilot->getNetworkId().getValueString().c_str() : "none",
 			getLoadWith().getValueString().c_str()));
 	}
+	m_pendingAtmosphericObservation = true;
+	if (isAuthoritative() && m_motionAuthority.get())
+		m_motionAuthority = 0;
 	logAtmosphericFlightLifecycle("removing-from-world");
 	TangibleObject::onRemovingFromWorld();
 }
@@ -2656,10 +2672,160 @@ void ShipObject::hearText(ServerObject const &source, MessageQueueSpatialChat co
 
 // ----------------------------------------------------------------------
 
+ShipObject::ShipId::ShipId(ShipObject const & owner) :
+	Archive::AutoDeltaVariable<uint16>(0),
+	m_owner(owner)
+{
+}
+
+bool ShipObject::ShipId::isLocal() const
+{
+	return !ServerWorld::isSpaceScene() && m_owner.isPlayerShip() &&
+		(m_owner.getLocalFlag(LocalObjectFlags::ShipObject_ShipIdAssigned) || m_owner.isAtmosphericPlayerShip());
+}
+
+// Each process has its own allocator and its own observing clients. A
+// forwarded binding could overwrite a different local hull's allocation.
+void ShipObject::ShipId::unpack(Archive::ReadIterator & source)
+{
+	if (!isLocal())
+		return Archive::AutoDeltaVariable<uint16>::unpack(source);
+
+	uint16 remote;
+	Archive::get(source, remote);
+}
+
+void ShipObject::ShipId::unpackDelta(Archive::ReadIterator & source)
+{
+	if (!isLocal())
+		return Archive::AutoDeltaVariable<uint16>::unpackDelta(source);
+
+	uint16 remote;
+	Archive::get(source, remote);
+}
+
+// ----------------------------------------------------------------------
+
+bool ShipObject::isAtmosphericPlayerShip() const
+{
+	return isPlayerShip() && !ServerWorld::isSpaceScene() && isInWorld() && getObjVars().hasItem("atmosphericFlight.active");
+}
+
+bool ShipObject::hasAtmosphericProxyMotion() const
+{
+	return m_motionAuthority.get() != 0 && m_motionAuthority.get() == getAuthServerProcessId() &&
+		!isAuthoritative() && isAtmosphericPlayerShip();
+}
+
+void ShipObject::publishAtmosphericMotion(ShipDynamicsModel const & model)
+{
+	m_motionAuthority = GameServer::getInstance().getProcessId();
+	m_motionTransform = model.getTransform();
+	m_motionVelocity = model.getVelocity();
+	m_motionRates = Vector(model.getYawRate(), model.getPitchRate(), model.getRollRate());
+}
+
+void ShipObject::applyAtmosphericMotion()
+{
+	if (!hasAtmosphericProxyMotion())
+		return;
+
+	// Keep observer data out of the flight model used to validate pilot input.
+	// A newly created volume immediately queries its owner's position.
+	if (getTransform_o2p() != m_motionTransform.get())
+		setTransform_o2p(m_motionTransform.get());
+	if (getCacheVersion() == 0 && !getNetworkTriggerVolume())
+		createFarNetworkUpdateVolume();
+
+	// On relaunch a retained proxy can enter the world before it gets the
+	// active flag. Its existing neighbours then have no second volume entry.
+	TriggerVolume * const volume = getNetworkTriggerVolume();
+	if (!m_pendingAtmosphericObservation || !volume || !getSendToClient() || isBeingDestroyed() || isUnloading())
+		return;
+	m_pendingAtmosphericObservation = false;
+	std::vector<ServerObject *> observers;
+	for (ServerObject * const member : volume->getContents())
+	{
+		if (member == this)
+			continue;
+		if (member->getClient())
+			observers.push_back(member);
+		ShipObject * const ship = member->asShipObject();
+		if (ship && ship->isPlayerShip())
+		{
+			std::vector<CreatureObject *> passengers;
+			ship->findAllPassengers(passengers, true);
+			observers.insert(observers.end(), passengers.begin(), passengers.end());
+		}
+	}
+	ObserveTracker::onObjectMadeVisibleTo(*this, observers);
+}
+
+void ShipObject::observeAtmosphericShip(Client & client, bool retained)
+{
+	if (isAlwaysStationary() || (!retained && getClient() == &client))
+		return;
+	uint16 const id = ensureLocalShipId();
+	if (!retained)
+		return;
+
+	// A same-scene transfer can retain the object without a new baseline.
+	// Send just this client's binding, without consuming unrelated deltas.
+	class Binding : public Archive::AutoDeltaByteStream
+	{
+	public:
+		Binding(uint16 index, uint16 value) : m_index(index), m_value(value) {}
+		void packDeltas(Archive::ByteStream & target) const override
+		{
+			Archive::put(target, static_cast<uint16>(1));
+			Archive::put(target, m_index);
+			Archive::put(target, m_value);
+		}
+	private:
+		uint16 const m_index;
+		uint16 const m_value;
+	};
+
+	Binding const binding(m_shipId.getIndex(), id);
+	DeltasMessage const message(getNetworkId(), getObjectType(), binding, DeltasMessage::DELTAS_SHARED_NP);
+	client.send(message, true);
+}
+
+bool ShipObject::canSendObserverUpdate(uint16 & boundId)
+{
+	if (!isAtmosphericPlayerShip())
+	{
+		boundId = 0;
+		return isAuthoritative();
+	}
+
+	if (!getSendToClient() || isBeingDestroyed() || (!isAuthoritative() && !hasAtmosphericProxyMotion()))
+		return false;
+
+	// A ship may have been observed before unpack. Give its reliable
+	// binding a send pass before the first unreliable motion update.
+	uint16 const id = ensureLocalShipId();
+	if (boundId != id)
+	{
+		boundId = id;
+		return false;
+	}
+	return !m_shipId.isDirty();
+}
+
+// ----------------------------------------------------------------------
+
 uint16 ShipObject::getShipId()
 {
 	FATAL(!isAuthoritative() || !isInWorld(), ("ShipObject::getShipId - tried to get a shipId for %s while either nonauth or not in world", getDebugInformation().c_str()));
 
+	return ensureLocalShipId();
+}
+
+// ----------------------------------------------------------------------
+
+uint16 ShipObject::ensureLocalShipId()
+{
 	if (!getLocalFlag(LocalObjectFlags::ShipObject_ShipIdAssigned))
 	{
 		m_shipId = allocateShipId();

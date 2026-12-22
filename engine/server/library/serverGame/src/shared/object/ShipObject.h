@@ -24,6 +24,7 @@ class MessageQueueSpatialChat;
 class ServerShipObjectTemplate;
 class ShipComponentData;
 class ShipComponentDataEngine;
+class ShipDynamicsModel;
 class Timer;
 class TriggerVolume;
 
@@ -47,6 +48,7 @@ namespace LocalObjectFlags
 class ShipObject: public TangibleObject
 {
 	friend class ShipController;
+	friend class ShipClientUpdateTracker;
 	class FireShotQueueData;
 
 public:
@@ -75,6 +77,12 @@ public:
 	virtual ShipObject const * asShipObject() const;
 
 	uint16 getShipId();
+	bool isAtmosphericPlayerShip() const;
+	bool hasAtmosphericProxyMotion() const;
+	void observeAtmosphericShip(Client & client, bool retained);
+	void publishAtmosphericMotion(ShipDynamicsModel const & model);
+	void applyAtmosphericMotion();
+	bool canSendObserverUpdate(uint16 & boundId);
 
 	virtual void hearText(ServerObject const &source, MessageQueueSpatialChat const &spatialChat, int chatMessageIndex);
 
@@ -506,7 +514,26 @@ private:
 	bool setCargoHoldContentsCurrent(int contents);
 
 private:
-	Archive::AutoDeltaVariable<uint16> m_shipId;
+	// The wire field is shared, but a short ship ID belongs to one process.
+	class ShipId : public Archive::AutoDeltaVariable<uint16>
+	{
+	public:
+		explicit ShipId(ShipObject const & owner);
+		using Archive::AutoDeltaVariable<uint16>::operator=;
+		void unpack(Archive::ReadIterator & source) override;
+		void unpackDelta(Archive::ReadIterator & source) override;
+	private:
+		bool isLocal() const;
+		ShipObject const & m_owner;
+	};
+
+	uint16 ensureLocalShipId();
+	ShipId m_shipId;
+	Archive::AutoDeltaVariable<uint32> m_motionAuthority;
+	Archive::AutoDeltaVariable<Transform> m_motionTransform;
+	Archive::AutoDeltaVariable<Vector> m_motionVelocity;
+	Archive::AutoDeltaVariable<Vector> m_motionRates;
+	bool m_pendingAtmosphericObservation;
 
 	//-- Engine system
 	Archive::AutoDeltaVariable<float> m_slideDampener;

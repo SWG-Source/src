@@ -432,6 +432,17 @@ bool PlayerShipController::isTeleporting() const
 // PROTECTED PlayerShipController
 // ======================================================================
 
+void PlayerShipController::conclude()
+{
+	// Capture collision corrections before the server delta stream is flushed.
+	ShipObject * const owner = getShipOwner();
+	if (owner && owner->isAuthoritative() && owner->isAtmosphericPlayerShip())
+		owner->publishAtmosphericMotion(*m_shipDynamicsModel);
+	ShipController::conclude();
+}
+
+// ----------------------------------------------------------------------
+
 float PlayerShipController::realAlter(float const elapsedTime)
 {
 	PROFILER_AUTO_BLOCK_DEFINE("PlayerShipController::realAlter");
@@ -443,6 +454,12 @@ float PlayerShipController::realAlter(float const elapsedTime)
 
 	if (owner && owner->isInitialized())
 	{
+		if (!owner->isAuthoritative() && owner->isAtmosphericPlayerShip())
+		{
+			owner->applyAtmosphericMotion();
+			return ShipController::realAlter(elapsedTime);
+		}
+
 		if (m_pendingDockingBehavior != nullptr)
 		{
 			delete m_dockingBehavior;

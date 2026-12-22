@@ -34,6 +34,7 @@ public:
 	virtual ~PlayerShipController();
 
 	virtual void endBaselines();
+	void conclude() override;
 	virtual void setAuthoritative(bool newAuthoritative);
 	virtual void onClientReady();
 	virtual void onClientLost();
