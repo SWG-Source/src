@@ -19,6 +19,7 @@
 #include "serverGame/ShipObject.h"
 #include "serverUtility/PvpEnemy.h"
 #include "sharedFoundation/DynamicVariableList.h"
+#include "sharedObject/NetworkIdManager.h"
 #include <map>
 
 // ======================================================================
@@ -27,10 +28,11 @@ namespace
 {
 	CreatureObject *getBountyOwner(ShipObject const &ship)
 	{
-		if (ship.getPortalProperty())
-			return nullptr;
-		CreatureObject * const owner = const_cast<ShipObject &>(ship).getPilot();
-		return owner && owner->getNetworkId() == ship.getOwnerId() ? owner : nullptr;
+		// A POB pilot or gunner need not be the owner. Follow the owner's containment
+		// chain through chairs and interior cells, including an empty pilot station.
+		ServerObject * const object = safe_cast<ServerObject *>(NetworkIdManager::getObjectById(ship.getOwnerId()));
+		CreatureObject * const owner = object ? object->asCreatureObject() : nullptr;
+		return owner && ShipObject::getContainingShipObject(owner) == &ship ? owner : nullptr;
 	}
 
 	bool isBountyFight(ShipObject const &actor, ShipObject const &target)

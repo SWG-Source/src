@@ -5095,7 +5095,14 @@ void TangibleObject::handleCMessageTo(const MessageToPayload &message)
 		{
 			ShipObject * const ship = ShipObject::getContainingShipObject(this);
 			if (ship && ship->getOwnerId() == getNetworkId())
+			{
 				Pvp::forceStatusUpdate(*ship);
+				std::vector<CreatureObject *> crew;
+				ship->findAllPassengers(crew, true);
+				for (CreatureObject * member : crew)
+					if (member != this)
+						Pvp::forceStatusUpdate(*member);
+			}
 		}
 	}
 	else if (message.getMethod() == "C++PurgeStructure")
