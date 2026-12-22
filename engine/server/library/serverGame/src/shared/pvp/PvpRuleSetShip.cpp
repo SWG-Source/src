@@ -11,14 +11,71 @@
 
 #include "serverGame/AiShipAttackTargetList.h"
 #include "serverGame/CreatureObject.h"
+#include "serverGame/PvpFactions.h"
 #include "serverGame/PvpInternal.h"
 #include "serverGame/ServerWorld.h"
 #include "serverGame/ShipAiReactionManager.h"
 #include "serverGame/ShipController.h"
 #include "serverGame/ShipObject.h"
+#include "serverUtility/PvpEnemy.h"
+#include "sharedFoundation/DynamicVariableList.h"
 #include <map>
 
 // ======================================================================
+
+namespace
+{
+	CreatureObject *getBountyOwner(ShipObject const &ship)
+	{
+		if (ship.getPortalProperty())
+			return nullptr;
+		CreatureObject * const owner = const_cast<ShipObject &>(ship).getPilot();
+		return owner && owner->getNetworkId() == ship.getOwnerId() ? owner : nullptr;
+	}
+
+	bool isBountyFight(ShipObject const &actor, ShipObject const &target)
+	{
+		if (!ServerWorld::isSpaceScene() || !actor.isPlayerShip() || !target.isPlayerShip())
+			return false;
+
+		// The Sorosuub Luxury Yacht has script invincibility independent of load immunity.
+		if (actor.getObjVars().hasItem("intInvincible") || target.getObjVars().hasItem("intInvincible"))
+			return false;
+
+		CreatureObject const * const a = getBountyOwner(actor);
+		CreatureObject const * const b = getBountyOwner(target);
+		return a && b && a != b &&
+			((a->hasBounty(*b) && a->hasBountyMissionForTarget(b->getNetworkId())) ||
+			 (b->hasBounty(*a) && b->hasBountyMissionForTarget(a->getNetworkId())));
+	}
+}
+
+void PvpRuleSetShip::getAttackRepercussions(TangibleObject const &actor, TangibleObject const &target, std::vector<PvpEnemy> &actorRepercussions, std::vector<PvpEnemy> &targetRepercussions) const
+{
+	actorRepercussions.clear();
+	targetRepercussions.clear();
+	ShipObject const * const a = actor.asShipObject();
+	ShipObject const * const b = target.asShipObject();
+	if (a && b && isBountyFight(*a, *b))
+	{
+		actorRepercussions.push_back(PvpEnemy(b->getOwnerId(), PvpFactions::getBountyDuelFactionId(), -1));
+		targetRepercussions.push_back(PvpEnemy(a->getOwnerId(), PvpFactions::getBountyDuelFactionId(), -1));
+	}
+}
+
+void PvpRuleSetShip::applyRepercussions(TangibleObject &actor, TangibleObject &target, std::vector<PvpEnemy> const &actorRepercussions, std::vector<PvpEnemy> const &targetRepercussions)
+{
+	// Only actual attacks set the engagement flags. They belong to the two characters.
+	if (!actorRepercussions.empty() && actorRepercussions.front().enemyFaction == PvpFactions::getBountyDuelFactionId())
+	{
+		CreatureObject * const a = getBountyOwner(*actor.asShipObject());
+		CreatureObject * const b = getBountyOwner(*target.asShipObject());
+		if (a && b)
+			PvpRuleSetBase::applyRepercussions(*a, *b, actorRepercussions, targetRepercussions);
+		return;
+	}
+	PvpRuleSetBase::applyRepercussions(actor, target, actorRepercussions, targetRepercussions);
+}
 
 bool PvpRuleSetShip::canAttack(TangibleObject const &actor, TangibleObject const &target) const
 {
@@ -39,7 +96,10 @@ bool PvpRuleSetShip::canAttack(TangibleObject const &actor, TangibleObject const
 
 	if (actorShip->isPlayerShip() && targetShip->isPlayerShip())
 	{
-		// player vs. player
+		// Either side may initiate a space bounty. Enemy status uses this same check.
+		if (isBountyFight(*actorShip, *targetShip))
+			return true;
+
 		// dueling player ships can attack each other
 		if (   PvpInternal::hasDuelEnemyFlag(*actorShip, targetShip->getNetworkId())
 		    && PvpInternal::hasDuelEnemyFlag(*targetShip, actorShip->getNetworkId()))

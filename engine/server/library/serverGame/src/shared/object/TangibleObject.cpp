@@ -5090,6 +5090,13 @@ void TangibleObject::handleCMessageTo(const MessageToPayload &message)
 	else if (message.getMethod() == "C++UpdatePvp")
 	{
 		Pvp::forceStatusUpdate(*this);
+		// Bounty changes notify the hunter. Refresh the ship visible to the mark as well.
+		if (ServerWorld::isSpaceScene() && asCreatureObject())
+		{
+			ShipObject * const ship = ShipObject::getContainingShipObject(this);
+			if (ship && ship->getOwnerId() == getNetworkId())
+				Pvp::forceStatusUpdate(*ship);
+		}
 	}
 	else if (message.getMethod() == "C++PurgeStructure")
 	{
