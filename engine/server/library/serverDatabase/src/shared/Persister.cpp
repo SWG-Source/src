@@ -353,7 +353,29 @@ void Persister::startSave(void)
 	// clear the buffers
 	m_currentSnapshots.clear();
 	m_newObjectSnapshots.clear();
-	m_objectSnapshotMap.clear();
+
+	// A character can span multiple database frames. Its pending snapshot
+	// still needs every parent mapping to receive its remaining children
+	// and baselines. onFrameBarrierReached removes these on submission.
+	if (m_newCharacterSnapshots.empty())
+	{
+		m_objectSnapshotMap.clear();
+	}
+	else
+	{
+		std::set<Snapshot *> pendingCharacters;
+		for (auto const &entry : m_newCharacterSnapshots)
+			pendingCharacters.insert(entry.second);
+
+		for (auto obj = m_objectSnapshotMap.begin(); obj != m_objectSnapshotMap.end();)
+		{
+			if (pendingCharacters.count(obj->second))
+				++obj;
+			else
+				obj = m_objectSnapshotMap.erase(obj);
+		}
+	}
+
 	m_messageSnapshot = nullptr;
 	m_commoditiesSnapshot = nullptr;
 	m_arbitraryGameDataSnapshot = nullptr;
