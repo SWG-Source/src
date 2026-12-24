@@ -1,3 +1,8 @@
+# CMake 4 removed pre-3.5 compatibility. Nested projects still request older policies.
+if(NOT CMAKE_VERSION VERSION_LESS "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 cmake_minimum_required(VERSION 2.8)
 include(CMakePrintHelpers)
 

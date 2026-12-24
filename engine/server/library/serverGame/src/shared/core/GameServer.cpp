@@ -4786,7 +4786,8 @@ void GameServer::handleCharacterCreateNameVerification(const VerifyNameResponse 
 	}
 
 	// ----------------------------------------------------------------------
-	// Set up the PlayerObject
+	// Set up the PlayerObject. Let the creature persist it with its other
+	// children after AddCharacterMessage so they share one snapshot.
 	ServerObject *playerServerObject = ServerWorld::createNewObject(ConfigServerGame::getPlayerObjectTemplate(), *newCharacterObject, false);
 	PlayerObject *play = dynamic_cast<PlayerObject*>(playerServerObject);
 	if (play)
@@ -4818,8 +4819,6 @@ void GameServer::handleCharacterCreateNameVerification(const VerifyNameResponse 
 				}
 			}
 		}
-
-		play->persist();
 	}
 	else
 	{

@@ -2,24 +2,40 @@
 
 This is the main server code for SWGSource 1.2 as originally forked from the https://bitbucket.org/stellabellumswg/ repository.  Please see that repository for original publication and alteration credit.
 
-# Works in progress
-* 64-bit-types - fully 64 bit version (presently in testing - 11/12/2021) (Special thanks to Apathy for his help in making a 64 bit version happen!)
+## Building the Linux server
 
-# Building
+Use `master` for both 32-bit and 64-bit Oracle servers. Thanks to Apathy for helping
+bring 64-bit support to SWG Source.
 
-For the optional libpq driver and 64-bit server setup, see [PostgreSQL](game/server/database/postgresql/README.md). Oracle remains the default backend.
+Oracle remains the default backend. For a 64-bit server using libpq, select
+`postgresql` in both `swg-main` and `src` and follow the
+[PostgreSQL build and migration guide](game/server/database/postgresql/README.md).
 
-## Clang Versions
+The [swg-main Docker setup](https://github.com/SWG-Source/swg-main/tree/master/docker)
+builds a **64-bit** server by default. For a native Oracle build, run the commands
+below from the [swg-main](https://github.com/SWG-Source/swg-main) root with its
+submodules initialized and the matching JDK and Oracle Instant Client installed.
 
-**Important**: For versions of clang <= 4 you'll probably have to remove/omit a deprecated CFLAG or two from the CMakelists.txt file
+| Target | Setting in `swg-main/local.properties` | Build command |
+| --- | --- | --- |
+| 32-bit (Ant default for legacy VMs) | `bits = 32` | `ant compile_src` |
+| 64-bit | `bits = 64` | `ant compile_src` |
 
-Only use the Debug and Release targets unless you want to work on 64 bit (MODE=RELWITHDEBINFO). For local testing, and non-live builds set MODE=Release or MODE=debug in build_linux.sh.
+If your installation paths differ from the [defaults](https://github.com/SWG-Source/swg-main/blob/master/build.properties),
+override the corresponding Java and Oracle paths in `local.properties`.
+When switching architectures, run `ant clean_src` first to remove the old
+`build/` directory and its CMake cache. Check the resulting executable with
+`file build/bin/SwgGameServer`.
 
-For production, user facing builds, set MODE=MINSIZEREL for profile built, heavily optimized versions of the binaries.
+The build type is independent of the architecture. `src_build_type` defaults
+to `RELEASE`. See [server regression CI](tools/ci/README.md) for test coverage
+and the [64-bit server review](docs/server64-review.md) for database upgrade
+and compatibility checks.
 
 ## Profiling and Using Profiles (IN-WORK)
 
-To generate new profiles, build SWG with MODE=RELWITHDEBINFO. 
+To generate LLVM profiles, set `compiler = clang` and
+`src_build_type = RELWITHDEBINFO` in `swg-main/local.properties` and rebuild.
 
 Add export LLVM_PROFILE_FILE="output-%p.profraw" to your startServer.sh file. 
 

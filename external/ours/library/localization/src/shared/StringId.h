@@ -10,6 +10,7 @@
 #define _INCLUDED_StringId_H
 
 #include <string>
+#include <cstdint>
 #include "Unicode.h"
 
 // ======================================================================

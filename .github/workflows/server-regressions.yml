@@ -2,9 +2,9 @@ name: Server portable regressions
 
 on:
   pull_request:
-    branches: [master, 64-bit-types]
+    branches: [master]
   push:
-    branches: [master, 64-bit-types]
+    branches: [master]
   workflow_dispatch:
 
 permissions:

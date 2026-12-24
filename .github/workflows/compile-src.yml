@@ -2,9 +2,9 @@ name: SWG Source legacy server build
 
 on:
   pull_request:
-    branches: [master, 64-bit-types]
+    branches: [master]
   push:
-    branches: [master, 64-bit-types]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
