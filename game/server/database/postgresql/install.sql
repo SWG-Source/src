@@ -1,5 +1,3 @@
-\ir guard.sql
-select to_regclass('public.version_number') is null as fresh \gset
 \if :fresh
     \ir schema.sql
     \ir seed.sql

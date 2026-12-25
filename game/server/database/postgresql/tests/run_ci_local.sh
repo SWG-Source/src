@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Free local CI runner for the SWG PostgreSQL tooling and regression suites.
-# Runs all 7 suites against a disposable postgres:16-bookworm Docker container
+# Runs all 7 suites against a disposable postgres:19-bookworm Docker container
 # (and runs test_import_oracle.py with psycopg inside the Dockerfile.import image),
 # leaving no running containers, networks, or images behind.
 set -euo pipefail
@@ -8,11 +8,12 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../../../../.." && pwd)"
 NET="swg-pg-local-ci-$$"
 PG_NAME="swg-pg-local-ci-db-$$"
+PG_IMAGE="${SWG_PG_TEST_IMAGE:-postgres:19-bookworm}"
 IMPORT_IMG="swg-import-local-ci-$$"
 WORK="$(mktemp -d -t swg-local-ci-XXXXXX)"
 
 cleanup() {
-    docker rm -f "$PG_NAME" >/dev/null 2>&1 || true
+    docker rm -fv "$PG_NAME" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     docker rmi "$IMPORT_IMG" >/dev/null 2>&1 || true
     rm -rf "$WORK"
@@ -21,14 +22,16 @@ trap cleanup EXIT
 
 cd "$REPO_ROOT"
 
-echo "=== Starting disposable postgres:16-bookworm container ==="
+echo "=== Starting disposable $PG_IMAGE container ==="
 docker network create "$NET" >/dev/null
 docker run -d --name "$PG_NAME" --network "$NET" \
     -p 127.0.0.1::5432 \
-    -e POSTGRES_USER=swg -e POSTGRES_PASSWORD=swg -e POSTGRES_DB=swg_pg_ci \
-    postgres:16-bookworm >/dev/null
+    -e PGCTLTIMEOUT=180 -e POSTGRES_USER=swg -e POSTGRES_PASSWORD=swg -e POSTGRES_DB=swg_pg_ci \
+    "$PG_IMAGE" >/dev/null
 
 PGPORT_HOST="$(docker port "$PG_NAME" 5432/tcp | head -n1 | sed 's/.*://')"
+# Never let an inherited service or address override the disposable database.
+unset PGHOSTADDR PGSERVICE PGOPTIONS PGDATABASE
 export PGHOST=127.0.0.1
 export PGPORT="$PGPORT_HOST"
 export PGUSER=swg
@@ -36,13 +39,18 @@ export PGPASSWORD=swg
 export PGCLIENTENCODING=UTF8
 export PYTHONIOENCODING=utf-8
 
-for _ in $(seq 1 30); do
+# A cold initdb can take over a minute on a busy VM. Wait for TCP readiness.
+for _ in $(seq 1 300); do
     if pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d swg_pg_ci >/dev/null 2>&1; then
         break
     fi
+    [[ $(docker inspect -f '{{.State.Running}}' "$PG_NAME") == true ]] || break
     sleep 1
 done
-pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d swg_pg_ci
+pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d swg_pg_ci || {
+    docker logs --tail 30 "$PG_NAME" >&2
+    exit 1
+}
 
 echo "=== 1. Default Oracle audit unchanged & PG audit fixtures ==="
 perl game/server/database/tools/int32_audit/make_audit.pl | \

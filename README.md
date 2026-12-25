@@ -4,12 +4,14 @@ This is the main server code for SWGSource 1.2 as originally forked from the htt
 
 ## Building the Linux server
 
-Use `master` for both 32-bit and 64-bit Oracle servers. Thanks to Apathy for helping
-bring 64-bit support to SWG Source.
+New installations on the prepared VM use PostgreSQL 19 and a 64-bit server.
+From `swg-main` run `ant swg`, then `ant start`. The parent selects the matching
+source. See the [PostgreSQL build and migration guide](game/server/database/postgresql/README.md).
 
-Oracle remains the default backend. For a 64-bit server using libpq, select
-`postgresql` in both `swg-main` and `src` and follow the
-[PostgreSQL build and migration guide](game/server/database/postgresql/README.md).
+Keep existing installations on their configured database and architecture when
+updating. Standalone CMake builds still default to Oracle. Both 32-bit and
+64-bit Oracle builds remain available. Thanks to Apathy for helping bring
+64-bit support to SWG Source.
 
 The [swg-main Docker setup](https://github.com/SWG-Source/swg-main/tree/master/docker)
 builds a **64-bit** server by default. For a native Oracle build, run the commands
@@ -23,8 +25,8 @@ submodules initialized and the matching JDK and Oracle Instant Client installed.
 
 If your installation paths differ from the [defaults](https://github.com/SWG-Source/swg-main/blob/master/build.properties),
 override the corresponding Java and Oracle paths in `local.properties`.
-When switching architectures, run `ant clean_src` first to remove the old
-`build/` directory and its CMake cache. Check the resulting executable with
+Use a separate checkout and build directory when testing a different
+architecture or database. Keep the working installation for rollback. Check the resulting executable with
 `file build/bin/SwgGameServer`.
 
 The build type is independent of the architecture. `src_build_type` defaults

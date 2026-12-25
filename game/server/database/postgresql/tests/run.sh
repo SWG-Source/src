@@ -15,19 +15,6 @@ fi
 templates=$(mktemp)
 trap 'rm -f "$templates"' EXIT
 printf '0xFFFFFFFF\tobject/test.iff\n' | perl ../../templates/processTemplateList.pl --postgresql > "$templates"
-# Simultaneous first starts must share the schema and seed it exactly once.
-bash ../manage.sh boot "$templates" &
-first_boot=$!
-bash ../manage.sh boot "$templates" &
-second_boot=$!
-status=0
-wait "$first_boot" || status=1
-wait "$second_boot" || status=1
-if ((status != 0)); then exit 1; fi
-[[ $("${query[@]}" -c "select id from object_templates where name = 'object/test.iff'") == -1 ]]
-[[ $("${query[@]}" -c "select scheme from station_id_scheme") == gcc32 ]]
-
-# Each rejected startup must roll back any preceding writes.
 expect_rejection() {
     local message=$1 result
     shift
@@ -37,6 +24,32 @@ expect_rejection() {
     fi
     [[ "$result" == *"$message"* ]] || { echo "$result" >&2; exit 1; }
 }
+# A wrong major, missing world or incomplete data file must never become a
+# successful installation, even if the rest of the schema was valid.
+bash ../manage.sh preflight
+expect_rejection 'wrong PostgreSQL major' env SWG_PG_MAJOR=999 bash ../manage.sh preflight
+for mode in boot check update upgrade refresh; do
+    expect_rejection 'Expected an existing SWG world' bash ../manage.sh "$mode" "$templates"
+done
+sed -i 's/expected_rows 1/expected_rows 2/' "$templates"
+expect_rejection 'Incomplete template list' bash ../manage.sh initialize "$templates"
+[[ $("${query[@]}" -c "select to_regclass('public.version_number') is null") == t ]]
+sed -i 's/expected_rows 2/expected_rows 1/' "$templates"
+for backend in '' '--postgresql'; do
+    expect_rejection 'Empty template list' perl ../../templates/processTemplateList.pl $backend < /dev/null
+done
+# Simultaneous first starts must share the schema and seed it exactly once.
+bash ../manage.sh initialize "$templates" &
+first_boot=$!
+bash ../manage.sh initialize "$templates" &
+second_boot=$!
+status=0
+wait "$first_boot" || status=1
+wait "$second_boot" || status=1
+if ((status != 0)); then exit 1; fi
+[[ $("${query[@]}" -c "select id from object_templates where name = 'object/test.iff'") == -1 ]]
+[[ $("${query[@]}" -c "select scheme from station_id_scheme") == gcc32 ]]
+
 expect_rejection 'Configured cluster does not exist' env SWG_CLUSTER=unknown-test-cluster bash ../manage.sh boot "$templates"
 expect_rejection 'Expected the SWG version 272' "${query[@]}" -1 -c 'update version_number set version_number = 273' -f ../check.sql
 expect_rejection 'Unknown station ID scheme' "${query[@]}" -1 -c 'delete from station_id_scheme' -f ../check.sql
@@ -70,6 +83,17 @@ bash ../manage.sh boot "$templates"
 [[ $("${query[@]}" -c "select scheme, basis from station_id_scheme") == 'gcc64|asserted' ]]
 [[ $("${query[@]}" -c "select account_limit, num_slots from default_char_limits cross join default_character_slots where character_type_id=1") == '17|9' ]]
 [[ $("${query[@]}" -c "select id from object_templates") == -1 ]]
+# Routine updates keep local templates and fail on conflicting mappings.
+bash ../manage.sh update "$templates"
+bash ../manage.sh update "$templates"
+[[ $("${query[@]}" -c "select count(*) from object_templates where id in (-1,2)") == 2 ]]
+sed -i 's/replaced/other/' "$templates"
+expect_rejection 'pk_object_templates' bash ../manage.sh refresh "$templates"
+sed -i 's/other/replaced/' "$templates"
+sed -i 's/expected_rows 1/expected_rows 2/' "$templates"
+expect_rejection 'Incomplete template list' bash ../manage.sh templates "$templates"
+[[ $("${query[@]}" -c "select count(*) from object_templates") == 2 ]]
+sed -i 's/expected_rows 2/expected_rows 1/' "$templates"
 bash ../manage.sh templates "$templates"
 [[ $("${query[@]}" -c "select id from object_templates") == 2 ]]
 after=$("${query[@]}" -c "select max(start_id) from free_object_ids")

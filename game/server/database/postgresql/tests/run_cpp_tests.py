@@ -88,8 +88,13 @@ def main():
                 inc = subprocess.run([pg_config, "--includedir"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
                 if inc.returncode == 0 and inc.stdout.strip():
                     extra_includes.append("-I{}".format(inc.stdout.strip()))
-            elif Path("/usr/include/postgresql/libpq-fe.h").is_file():
-                extra_includes.append("-I/usr/include/postgresql")
+            if not extra_includes:
+                for folder in ("/usr/include/postgresql", "/usr/include/pgsql", "/opt/swg/include/pgsql"):
+                    if (Path(folder) / "libpq-fe.h").is_file():
+                        extra_includes.append("-I" + folder)
+                        if folder.startswith("/opt/swg/"):
+                            extra_includes.append("-L/opt/swg/lib")
+                        break
             cmd = [
                 gxx, "-m64", "-std=c++17", "-Wall", "-Wextra",
                 f"-I{SRC_PG}",
