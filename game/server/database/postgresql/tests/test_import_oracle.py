@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import import_oracle
@@ -38,6 +39,25 @@ class FakeCursor:
 
 
 class ImportOracleHelpersTest(unittest.TestCase):
+    def test_account_evidence_is_passed_in_export_format(self):
+        oracle = mock.MagicMock()
+        cursor = oracle.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = ("gcc64", "evidence")
+        cursor.__iter__.return_value = [(-100, "player")]
+        with mock.patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            import_oracle.verify_account_rule(oracle, "stationIdScheme")
+            self.assertEqual(run.call_args[1]["input"], b"label\tgcc64\tevidence\n-100\tplayer\tplayers.station_id\n")
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, "contradicts"):
+                import_oracle.verify_account_rule(oracle, "stationIdScheme")
+
+    def test_commit_requires_value_verification(self):
+        run = subprocess.run([sys.executable, import_oracle.__file__, "--commit"],
+                             stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("--verify --commit", run.stderr)
+
     def test_auction_separator_is_specific_to_item_name(self):
         columns = ["item_name", "user_description"]
         rows = [

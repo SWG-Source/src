@@ -11,6 +11,7 @@ from decimal import Decimal
 import hashlib
 import math
 import os
+import subprocess
 from pathlib import Path
 import re
 import struct
@@ -382,6 +383,24 @@ def migrate(oracle, postgres, verify=False):
         return count, rows
 
 
+def verify_account_rule(oracle, executable):
+    """Use the same witnesses as the update tool while the Oracle snapshot is still open."""
+    with oracle.cursor() as source:
+        source.execute("select scheme, basis from station_id_scheme where id = 1")
+        scheme, basis = source.fetchone()
+        source.execute("""
+            select distinct p.station_id, v.value from players p
+            join object_variables_view v on v.object_id = p.character_object
+            where v.name = 'system.accountUsername' and p.station_id is not null and v.value is not null
+        """)
+        lines = ["label\t{}\t{}\n".format(scheme, basis)]
+        lines.extend("{}\t{}\tplayers.station_id\n".format(station, name) for station, name in source)
+        result = subprocess.run([executable, "verify"], input="".join(lines).encode(),
+                                stderr=subprocess.PIPE)
+        if result.returncode:
+            raise ValueError("Account evidence contradicts the source station ID label")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", action="store_true", help="commit the validated copy")
@@ -390,7 +409,11 @@ def main():
         action="store_true",
         help="compare order-independent row/value multiset digests and sequence watermarks",
     )
+    parser.add_argument("--cluster", default=os.environ.get("SWG_CLUSTER"), help="require this saved cluster before committing")
+    parser.add_argument("--station-id-tool", help="verify the account label with the compiled stationIdScheme")
     args = parser.parse_args()
+    if args.commit and not args.verify:
+        parser.error("Use --verify for a rehearsal, then --verify --commit for a verified cutover.")
     if oracledb is None or psycopg is None:
         raise ValueError("Install import-requirements.txt (oracledb and psycopg) to run import_oracle.py")
     database = required("PGDATABASE")
@@ -400,9 +423,16 @@ def main():
         if postgres.info.dbname != database:
             raise ValueError("PGDATABASE must be the name of the dedicated target database")
         tables_copied, rows = migrate(oracle, postgres, verify=args.verify)
+        if args.cluster:
+            with postgres.cursor() as target:
+                target.execute("select count(*) from cluster_list where name=%s", (args.cluster,))
+                if target.fetchone() != (1,):
+                    raise ValueError("Destination cluster name must match the original Oracle world")
+        if args.station_id_tool:
+            verify_account_rule(oracle, args.station_id_tool)
         if args.commit:
             postgres.commit()
-            print(f"Committed {rows} rows in {tables_copied} tables. Run manage.sh install or boot the server.")
+            print(f"Committed {rows} rows in {tables_copied} tables. Activate the copy and restore Station Chat before starting.")
         else:
             postgres.rollback()
             print(f"Dry run validated {rows} rows in {tables_copied} tables. No changes committed.")

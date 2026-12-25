@@ -111,6 +111,7 @@ namespace
 	int usage()
 	{
 		fprintf(stderr, "usage: stationIdScheme [--postgresql] classify < ids.tsv > label.sql\n"
+		                "       stationIdScheme [--postgresql] verify < ids.tsv\n"
 		                "       stationIdScheme [--postgresql] assert gcc32|gcc64 < ids.tsv > label.sql\n"
 		                "       stationIdScheme [--postgresql] rekey [--check] < ids.tsv > rekey.sql\n");
 		return 2;
@@ -909,7 +910,7 @@ int main(int argc, char ** argv)
 	}
 	else if (command == "rekey" && args.size() == 2 && args[1] == "--check")
 		check = true;
-	else if ((command != "classify" && command != "rekey") || args.size() != 1)
+	else if ((command != "classify" && command != "verify" && command != "rekey") || args.size() != 1)
 		return usage();
 
 	std::map<uint32, Id> ids;
@@ -999,6 +1000,20 @@ int main(int argc, char ** argv)
 	for (auto const & i : ids)
 		if (i.second.witnesses.empty())
 			fprintf(stderr, "  no witness: %s\n", describe(i.first, i.second).c_str());
+
+	if (command == "verify")
+	{
+		// Incomplete history is normal. Only reject an absent, invalid
+		// or contradicted label. Never change it on an existing server.
+		if (labels.size() != 1 ||
+		    (labels.front().scheme != "gcc32" && labels.front().scheme != "gcc64") ||
+		    (labels.front().scheme == "gcc32" ? any64 : any32))
+		{
+			fprintf(stderr, "station ID label missing, invalid or contradicted by account evidence\n");
+			return 1;
+		}
+		return 0;
+	}
 
 	if (!labels.empty())
 	{

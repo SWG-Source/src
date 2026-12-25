@@ -9,7 +9,17 @@ A database's accounts were created under one rule, so the **database** records w
 
 ## New databases
 
-`ant create_database` (Oracle) and `manage.sh install` / `boot` (PostgreSQL) record `gcc32`. Nothing to do.
+`ant swg` records `gcc32` for an empty Oracle or PostgreSQL world. PostgreSQL’s `manage.sh initialize` and `install` seed a new database with that rule. Ordinary boot requires an existing, labelled world.
+
+## Updating a world
+
+Use `ant update_swg` with the server stopped. The installer verifies the saved rule against
+account evidence with `stationIdScheme verify`. Verification is read-only. It accepts incomplete
+history on an already labelled world and stops if the data proves a different rule.
+For an unlabelled world the default settings never count as an operator assertion.
+If the evidence is incomplete, set `station_id_scheme = gcc32` or `station_id_scheme = gcc64`
+in `local.properties` only after confirming the world's history. A server's current bitness
+cannot decide this. Resume the update and confirm a known player's roster.
 
 ## Existing databases (after update 272)
 

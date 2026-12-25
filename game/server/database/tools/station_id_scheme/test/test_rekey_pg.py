@@ -80,7 +80,8 @@ def psql(sql_text=None, sql_file=None, quiet=False):
     if quiet:
         cmd.append("-qAt")
     if sql_file is not None:
-        cmd.extend(["-f", str(sql_file)])
+        # Apply each schema fixture atomically, including on slower VM disks.
+        cmd.extend(["-1", "-f", str(sql_file)])
         return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     return subprocess.run(cmd, input=sql_text, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
@@ -202,6 +203,22 @@ class StationIdSchemePostgresTest(unittest.TestCase):
         # Already labelled: classify must refuse.
         res2 = run_tool(["--postgresql", "classify"], export_ids())
         self.assertNotEqual(res2.returncode, 0)
+
+    def test_verify_never_replaces_a_label_and_rejects_conflicts(self):
+        seed_gcc64_world(label=True)
+        ids = export_ids()
+        verified = run_tool(["--postgresql", "verify"], ids)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(verified.stdout, "")
+        for invalid in (ids.replace("label\tgcc64", "label\tgcc32"),
+                        ids + "label\tgcc64\tevidence\n",
+                        "\n".join(line for line in ids.splitlines() if not line.startswith("label"))):
+            self.assertNotEqual(ids, invalid)
+            result = run_tool(["--postgresql", "verify"], invalid)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+        row = psql("SELECT scheme FROM station_id_scheme;", quiet=True)
+        self.assertEqual(row.stdout.strip(), "gcc64")
 
     def test_assert_rejects_contradiction(self):
         seed_gcc64_world(label=False)
