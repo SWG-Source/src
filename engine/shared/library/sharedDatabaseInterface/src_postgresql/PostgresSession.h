@@ -32,6 +32,7 @@ namespace DB
 		std::string const &m_password;
 		PGconn *m_connection = nullptr;
 		bool m_autocommit = true;
+		bool m_rollbackOnly = false;
 	};
 }
 #endif

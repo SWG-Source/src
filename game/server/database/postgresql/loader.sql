@@ -104,6 +104,8 @@ declare
     player record;
     ancestor record;
     visited bigint[];
+    parent_id bigint;
+    valid_location boolean := true;
 begin
     approved := 'N';
     containment_check := 3;
@@ -124,38 +126,49 @@ begin
     y := player.y;
     z := player.z;
     visited := array[p_character_id];
-    while player.contained_by <> 0 loop
-        if player.contained_by = any(visited) then
+    -- Match Oracle's two checks in one walk. Check the entire chain for
+    -- loops, even past a different scene or another player. Only an
+    -- unbroken chain of non-player parents in this scene can supply a
+    -- world location. Never repair an unauthenticated character.
+    parent_id := player.contained_by;
+    while parent_id <> 0 loop
+        if parent_id = any(visited) then
             update objects set contained_by = 0 where object_id = p_character_id;
             perform admin_fix_load_with(p_character_id, p_character_id);
             containment_check := 4;
             exit;
         end if;
-        select t.object_id, t.contained_by, t.x, t.y, t.z into ancestor
-        from objects t where t.object_id = player.contained_by
-            and t.scene_id = player.scene_id and t.player_controlled = 'N';
-        if not found then
-            -- An unavailable container falls back to the character's own
-            -- coordinates. Optional gold data may contain static parents.
-            if nullif(p_gold_schema, '') is not null then
-                execute format('with recursive parents as (
-                    select object_id, contained_by, x, y, z from %1$I.objects where object_id = $1
-                    union select o.object_id, o.contained_by, o.x, o.y, o.z
-                    from %1$I.objects o join parents p on p.contained_by = o.object_id)
-                    select * from parents where contained_by = 0', rtrim(p_gold_schema, '.'))
-                    into ancestor using player.contained_by;
-            end if;
-            exit when ancestor.object_id is null;
-        end if;
-        if ancestor.contained_by = 0 then
+        select t.object_id, t.contained_by, t.scene_id, t.player_controlled, t.x, t.y, t.z
+            into ancestor from objects t where t.object_id = parent_id;
+        exit when not found;
+        valid_location := valid_location and ancestor.scene_id = player.scene_id
+                          and ancestor.player_controlled = 'N';
+        if valid_location and ancestor.contained_by = 0 then
             container_id := ancestor.object_id;
             x := ancestor.x;
             y := ancestor.y;
             z := ancestor.z;
         end if;
         visited := array_append(visited, ancestor.object_id);
-        player.contained_by := ancestor.contained_by;
+        parent_id := ancestor.contained_by;
     end loop;
+    -- Static parents in the optional gold schema are looked up from the
+    -- original parent, never from a later link in the live world's chain.
+    if player.contained_by <> 0 and container_id = p_character_id and containment_check = 3
+            and nullif(p_gold_schema, '') is not null then
+        execute format('with recursive parents as (
+            select object_id, contained_by, x, y, z from %1$I.objects where object_id = $1
+            union select o.object_id, o.contained_by, o.x, o.y, o.z
+            from %1$I.objects o join parents p on p.contained_by = o.object_id)
+            select * from parents where contained_by = 0', rtrim(p_gold_schema, '.'))
+            into ancestor using player.contained_by;
+        if ancestor.object_id is not null then
+            container_id := ancestor.object_id;
+            x := ancestor.x;
+            y := ancestor.y;
+            z := ancestor.z;
+        end if;
+    end if;
     if player.ws_x is not null then
         x := player.ws_x;
         y := player.ws_y;

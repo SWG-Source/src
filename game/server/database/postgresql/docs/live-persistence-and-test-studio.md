@@ -50,17 +50,26 @@ sqlplus /nolog
 @game/server/database/tools/int32_audit/audit.sql sp-character
 ```
 
-Then run `import_oracle.py --verify` (dry run first, then `--verify --commit`).
-In addition to row counts, `--verify` checks:
+Run `import_oracle.py --verify` for a rehearsal. Use `--verify --commit`
+only for the final transfer. Review the packed-field counts for embedded
+NULs and invalid bytes. In addition to row counts, verification covers
 
-- no pre-update-273 `resource_types.depleted_timestamp` rows in
-  `2147483648..4294967295` (`0xFFFFFFFF` stored unsigned instead of `-1`);
-- `audit_pg.sql` against the uncommitted PostgreSQL target (catching narrow
-  `int8`/`uint8`/`int16`/`uint16` and `LOAD_RANGE` violations before commit);
+- the pre-update-273 `resource_types.depleted_timestamp` range
+  `2147483648..4294967295`, including unsigned `0xFFFFFFFF`
+- the uncommitted target's integer audit, including narrow types and `LOAD_RANGE`
 - order-independent, multiplicity-sensitive SHA-256 multiset digests of every
-  copied table's values between Oracle and PostgreSQL (treating `""` as `NULL`
-  to match Oracle);
+  copied table, comparing the original Oracle values with decoded PostgreSQL
+  values, including embedded NULs, tabs and literal marker characters
 - all five PostgreSQL sequence watermarks.
+
+Before the rehearsal, record a listing with a quantity, a biography, an object
+variable and a letter from a test account. Include non-ASCII text. Check the
+original values and client display before the transfer, then again after a
+saved restart. Check Oracle client and database character sets when the source
+already contains replacement characters. Station Chat uses a separate SQLite
+file. A byte-identical backup can preserve a message that lost Unicode during
+the original send. See the [driver review](driver-review.md) for the observed
+case and SQL checks.
 
 ## 3. Running automated gameplay suites (SWG Test Studio / protocol driver)
 

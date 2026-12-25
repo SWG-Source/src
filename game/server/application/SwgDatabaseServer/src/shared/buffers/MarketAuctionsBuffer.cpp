@@ -7,9 +7,6 @@
 
 #include "SwgDatabaseServer/FirstSwgDatabaseServer.h"
 #include "SwgDatabaseServer/MarketAuctionsBuffer.h"
-#ifdef DBLIBRARY_POSTGRESQL
-#include "PostgresAuctionName.h"
-#endif
 
 #include "SwgDatabaseServer/CommoditiesQuery.h"
 #include "SwgDatabaseServer/CommoditiesSchema.h"
@@ -102,11 +99,7 @@ void MarketAuctionsBufferCreate::setMarketAuctions(const NetworkId &itemId, cons
 //	row->oob = oob;
 	row->user_description = userDescription;
 	row->category = category;
-#ifdef DBLIBRARY_POSTGRESQL
-	row->item_name = PostgresAuctionName::encode(itemName);
-#else
 	row->item_name = itemName;
-#endif
 	row->item_timer = itemTimer;
 	row->active = active;
 	row->item_size = itemSize;

@@ -21,7 +21,7 @@ case "$action" in
     install|initialize|boot|upgrade|update)
         generated=$(mktemp)
         trap 'rm -f "$generated"' EXIT
-        python3 generate_objects.py > "$generated"
+        python3 generate_objects.py --with-upgrade > "$generated"
         psql_args+=(-f install.sql -f "$generated" -f configure.sql)
         ;;
     preflight|check|refresh|templates) ;;

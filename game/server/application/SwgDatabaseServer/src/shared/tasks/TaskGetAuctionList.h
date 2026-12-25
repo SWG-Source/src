@@ -31,13 +31,13 @@ namespace DBSchema
 		DB::BindableInt32           minBid;
 		DB::BindableInt32           auctionTimer;
 		DB::BindableInt32           buyNowPrice;
-		DB::BindableUnicode<1024>  userDescription;
+		DB::BindableUnicode<4000>  userDescription;
 		DB::BindableString<4000>   oob;
 		DB::BindableNetworkId      locationId;
 		DB::BindableNetworkId      itemId;
 		DB::BindableInt32           category;
 		DB::BindableInt32           itemTimer;
-		DB::BindableUnicode<1024>  itemName;
+		DB::BindableUnicode<4000>  itemName;
 		DB::BindableNetworkId      ownerId;
 		DB::BindableInt32           active;
 		DB::BindableInt32           itemSize;

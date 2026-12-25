@@ -18,12 +18,13 @@ REPO_ROOT = HERE.parents[4]
 SRC_PG = REPO_ROOT / "engine" / "shared" / "library" / "sharedDatabaseInterface" / "src_postgresql"
 
 
-def compile_and_run(cmd, binary, label):
+def compile_and_run(cmd, binary, label, inventory=None):
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if res.returncode != 0:
         print("COMPILE FAIL [{}]:\n{}{}".format(label, res.stdout, res.stderr), file=sys.stderr)
         return False
-    run = subprocess.run([str(binary)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    command = [str(binary)] + (["--contracts"] if inventory is not None else [])
+    run = subprocess.run(command, input=inventory, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if run.stdout:
         print("[{}] {}".format(label, run.stdout.strip()), flush=True)
     if run.returncode != 0:
@@ -44,7 +45,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("auto", "64", "32", "both"), default="auto")
     parser.add_argument("--skip-libpq", action="store_true")
+    parser.add_argument("--contracts", action="store_true", help="describe the server queries on a full scratch schema")
     args = parser.parse_args()
+    if args.contracts and (args.skip_libpq or not os.environ.get("PGDATABASE")):
+        parser.error("--contracts requires libpq and PGDATABASE")
 
     gxx = shutil.which("g++")
     if not gxx:
@@ -104,7 +108,11 @@ def main():
                 "-lpq",
                 "-o", str(out),
             ]
-            if not compile_and_run(cmd, out, "test_pg_libpq -m64"):
+            inventory = None
+            if args.contracts:
+                import query_contracts
+                inventory = query_contracts.contracts()
+            if not compile_and_run(cmd, out, "test_pg_libpq -m64", inventory):
                 ok = False
         elif not args.skip_libpq:
             print("[test_pg_libpq] SKIPPED (PGDATABASE not set)", flush=True)

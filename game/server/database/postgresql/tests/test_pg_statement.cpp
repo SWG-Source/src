@@ -2,6 +2,7 @@
 // Compiles directly against src_postgresql/PostgresStatement.cpp and PgValue.h
 // with no JNI, Oracle, Boost, or libpq dependency (works on -m64 and -m32).
 #include "PgValue.h"
+#include "PgText.h"
 #include "PostgresStatement.h"
 
 #include <cfloat>
@@ -36,6 +37,24 @@ namespace
 				std::cerr << (i ? "," : "") << want[i];
 			std::cerr << "])\n";
 			++g_failures;
+		}
+	}
+
+	void testText()
+	{
+		std::string all;
+		for (int i = 0; i != 256; ++i)
+			all += static_cast<char>(i);
+		std::string const markers = DB::PgText::encode(std::string(1, '\0')) + "\xf3\xb0\x83\xbf";
+		std::string const valid = "a\té星🎲";
+		expect(DB::PgText::encode(valid) == valid, "ordinary UTF-8 unchanged");
+		expect(DB::PgText::encode(std::string(1, '\0')) == "\xf3\xb0\x80\x80", "NUL mapping matches importer");
+		for (std::string const &input : {std::string(), all, markers, markers + all + markers,
+		                                  valid, std::string(4000, '\0'), std::string("\xc0\x80\xed\xa0\x80\xf4\x90\x80\x80")})
+		{
+			std::string const encoded = DB::PgText::encode(input);
+			expect(encoded.find('\0') == std::string::npos, "never send NUL in a text parameter");
+			expect(DB::PgText::decode(encoded) == input, "byte-exact text round trip");
 		}
 	}
 
@@ -177,6 +196,7 @@ namespace
 
 int main()
 {
+	testText();
 	testSignatures();
 	testNativeAndCallForms();
 	testNegativeAndInjectionControls();

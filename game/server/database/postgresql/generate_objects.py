@@ -6,6 +6,7 @@ persistence consists solely of an object_id. Run from manage.sh, before psql.
 """
 from pathlib import Path
 import re
+import sys
 
 ROOT = Path(__file__).resolve().parent
 ACCOUNT = {'house_id', 'account_is_outcast', 'account_cheater_level',
@@ -110,7 +111,10 @@ def writer(name, table, fields, types, op):
     params = ['p_{} {}[]'.format(f, types[f]) for f in fields]
     print('create or replace function persister_{}_{}({}, p_chunk_size integer)'.format(
         op, name, ', '.join(params)))
-    print('returns void language plpgsql as $$\nbegin')
+    print('returns void language plpgsql as $$')
+    if op == 'save' and table == 'objects':
+        print('declare i integer;')
+    print('begin')
     print('    perform swg_check_batch(p_chunk_size, {});'.format(
         ', '.join('cardinality(p_{})'.format(f) for f in fields)))
     if op == 'remove':
@@ -118,6 +122,21 @@ def writer(name, table, fields, types, op):
         print('end $$;\n')
         return
     add = op == 'add'
+    # Repeated deltas can each set different columns of the same row.
+    # Single-element slices reuse the same writer without re-entering this
+    # branch. The base writer, like Oracle, processes deletes ahead of saves.
+    if add or len(fields) > 1:
+        print('    if p_chunk_size > 1 and swg_repeated_ids(p_object_id) then')
+        if table == 'objects' and not add:
+            print('        for i in select j from generate_series(1, p_chunk_size) j')
+            print('            order by (coalesce(p_deleted[j], 0) <> 0) desc, j loop')
+        else:
+            print('        for i in 1..p_chunk_size loop')
+        print('            perform persister_{}_{}({}, 1);'.format(
+            op, name, ', '.join('p_{}[i:i]'.format(f) for f in fields)))
+        print('        end loop;')
+        print('        return;')
+        print('    end if;')
     local = [f for f in fields if f not in ACCOUNT]
     columns = [column(f) for f in local]
     source = 'unnest({}) v({})'.format(', '.join('p_' + f for f in local), ', '.join(columns))
@@ -154,7 +173,28 @@ def writer(name, table, fields, types, op):
     print('end $$;\n')
 
 
+def upgrade_text():
+    # Only touch fields of the installed SWG schema. No operator-added tables
+    # or columns. Scan each table at most once, and only on the first upgrade.
+    print(r'\if :legacy_text')
+    ddl = (ROOT / 'schema.sql').read_text()
+    for table, body in re.findall(r'create table (\w+) \(\n(.*?)\n\);', ddl, re.S):
+        edits, tests = [], []
+        for col in re.findall(r'^    (\w+) varchar\b', body, re.M):
+            value = 'swg_escape_text({})'.format(col)
+            if (table, col) == ('market_auctions', 'item_name'):
+                tests.append('strpos(item_name, chr(9)) > 0')
+                value = 'replace({}, chr(9), chr(983040))'.format(value)
+            edits.append('{} = {}'.format(col, value))
+            tests.append(r"""{} collate "C" ~ U&'[\+0F0000-\+0F00FF]'""".format(col))
+        if edits:
+            print('update public.{} set {} where {};'.format(table, ', '.join(edits), ' or '.join(tests)))
+    print(r'\endif')
+
+
 def main():
+    if '--with-upgrade' in sys.argv:
+        upgrade_text()
     for name, load, table, fields, types in definitions():
         loader(load, table, fields, types)
         for op in ('add', 'save', 'remove'):

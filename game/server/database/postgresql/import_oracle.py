@@ -5,7 +5,7 @@ Requires the optional import-requirements.txt. Run without --commit to rehearse.
 The source transaction is read-only. Neither mode replaces any existing tables.
 """
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import datetime
 from decimal import Decimal
 import hashlib
@@ -81,13 +81,15 @@ def canonicalize_value(value, pg_type=None):
         if f == 0.0:
             f = 0.0
         return b"f" + struct.pack("!f", f)
-    if pg_type == "bpchar" and isinstance(value, str):
-        value = value.rstrip(" ")
+    if pg_type == "bpchar" and isinstance(value, str) and value:
+        # Both drivers return " " for a blank CHAR(1) flag, distinct from
+        # SQL NULL. Ignore padding only, never erase the last blank.
+        value = value.rstrip(" ") or " "
     if isinstance(value, str):
         if value == "":
             # Oracle stores empty strings as NULL.
             return b"N"
-        encoded = value.encode("utf-8")
+        encoded = value.encode("utf-8", "surrogateescape")
         return b"S" + str(len(encoded)).encode("ascii") + b":" + encoded
     if isinstance(value, bool):
         return b"B1" if value else b"B0"
@@ -162,11 +164,12 @@ def check_depleted_timestamps(source):
         )
 
 
-def column_types(target):
-    """Return ordered PostgreSQL pg_type.typname list for each public table."""
+def column_metadata(target):
+    """Fetch each table's types and SWG byte limits in the COPY column order."""
     types_by_table = defaultdict(list)
+    limits = defaultdict(dict)
     target.execute("""
-        select c.relname, t.typname
+        select c.relname, t.typname, a.atttypmod
         from pg_class c
         join pg_attribute a on c.oid = a.attrelid
         join pg_type t on t.oid = a.atttypid
@@ -174,9 +177,12 @@ def column_types(target):
           and a.attnum > 0 and not a.attisdropped
         order by c.relname, a.attnum
     """)
-    for table, typname in target:
+    for table, typname, typmod in target:
+        if typname in ("varchar", "bpchar") and typmod >= 4:
+            # bpchar/varchar typmods include the four-byte varlena header.
+            limits[table][len(types_by_table[table])] = typmod - 4
         types_by_table[table].append(typname)
-    return types_by_table
+    return types_by_table, limits
 
 
 def tables(source, target):
@@ -227,38 +233,96 @@ def tables(source, target):
             yield table, expected.pop(table)
 
 
+# Shared wire format with src_postgresql/PgText.h. Each marker represents
+# a byte. Escape literal markers as four bytes so the mapping is reversible
+# even for data from a custom server. Tabs and normal Unicode stay literal.
+_MARKER = 0xF0000
+_ESCAPE_TEXT = {0: chr(_MARKER)}
+for _cp in range(_MARKER, _MARKER + 256):
+    _ESCAPE_TEXT[_cp] = "".join(chr(_MARKER + b) for b in chr(_cp).encode("utf-8"))
+# A narrow OCI string can contain a byte sequence that is not UTF-8.
+# surrogateescape represents each such octet as U+DC80..U+DCFF in Python.
+_ESCAPE_TEXT.update({0xDC00 + b: chr(_MARKER + b) for b in range(128, 256)})
+_SPECIAL = re.compile(r"[\x00\udc80-\udcff\U000f0000-\U000f00ff]")
+_MARKER_BYTES = re.compile(rb"\xf3\xb0[\x80-\x83][\x80-\xbf]")
+
+
+def encode_text(value):
+    if isinstance(value, str) and _SPECIAL.search(value):
+        return value.translate(_ESCAPE_TEXT)
+    return value
+
+
+def decode_text(value):
+    if isinstance(value, str) and _SPECIAL.search(value):
+        def octet(match):
+            b = match.group()
+            return bytes([((b[2] & 3) << 6) | (b[3] & 63)])
+        return _MARKER_BYTES.sub(octet, value.encode("utf-8")).decode("utf-8", "surrogateescape")
+    return value
+
+
+def oracle_text_handler(cursor, metadata):
+    """Keep bytes from legacy narrow bindings, including incomplete UTF-8."""
+    if metadata.type_code in (oracledb.DB_TYPE_VARCHAR, oracledb.DB_TYPE_CHAR):
+        return cursor.var(metadata.type_code, metadata.internal_size, arraysize=cursor.arraysize,
+                          encoding_errors="surrogateescape")
+    return None
+
+
 def oracle_rows(source, table, columns):
-    """Read the same PostgreSQL representation for COPY and --verify."""
-    # All names come from schema.sql in the empty destination, never from
-    # Oracle or the environment. Preserve decimal precision and NULL values.
+    """Read original, unescaped values for independent logical verification."""
     projection = ", ".join(f'"{c.upper()}"' for c in columns)
     source.execute(f'SELECT {projection} FROM "{table.upper()}"')
-    if table != "market_auctions":
-        yield from source
-        return
-
-    # SWG separates the display name from the quantity/resource suffix with
-    # NUL. PostgreSQL text cannot store it. Match PostgresAuctionName.h.
-    index = columns.index("item_name")
-    for row in source:
-        name = row[index]
-        if name is not None and "\0" in name:
-            row = row[:index] + (name.replace("\0", "\t"),) + row[index + 1:]
-        yield row
+    yield from source
 
 
-def copy_table(source, target, table, columns):
+def copy_table(source, target, table, columns, types, limits):
+    # Oracle may transcode a single-byte database to UTF-8. PostgreSQL
+    # varchar(n) counts characters, but SWG binds at most n bytes. Measure
+    # before escaping and avoid logging player text in the error message.
+    floats = [i for i, t in enumerate(types) if t in ("float4", "float8")]
     name = sql.Identifier("public", table)
     fields = sql.SQL(", ").join(map(sql.Identifier, columns))
     count = 0
+    packed = defaultdict(Counter)
     with target.copy(sql.SQL("COPY {} ({}) FROM STDIN").format(name, fields)) as stream:
         for row in oracle_rows(source, table, columns):
-            stream.write_row(row)
             count += 1
+            values = list(row)
+            for i, limit in limits.items():
+                value = values[i]
+                if value is None:
+                    continue
+                length = len(value.encode("utf-8", "surrogateescape"))
+                if length > limit:
+                    raise ValueError(f"{table}.{columns[i]} row {count} requires {length} UTF-8 bytes "
+                                     f"(SWG limit {limit})")
+                values[i] = encode_text(value)
+                # Report affected fields without logging any player data. Only
+                # inspect exceptional values a second time, in the COPY pass.
+                if values[i] != value:
+                    stats = packed[i]
+                    stats["rows"] += 1
+                    for match in _SPECIAL.finditer(value):
+                        cp = ord(match[0])
+                        if cp == 0:
+                            stats["nul"] += 1
+                        elif cp >= _MARKER:
+                            stats["literal"] += 1
+                        else:
+                            stats["raw"] += 1
+            for i in floats:
+                if values[i] is not None and not math.isfinite(values[i]):
+                    raise ValueError(f"{table}.{columns[i]} row {count} is not finite")
+            stream.write_row(values)
     target.execute(sql.SQL("SELECT count(*) FROM {}").format(name))
     if target.fetchone()[0] != count:
         raise ValueError(f"Row count mismatch in {table}")
     print(f"{table}: {count}", flush=True)
+    for i, stats in sorted(packed.items()):
+        print(f"  {table}.{columns[i]}  packed rows={stats['rows']}  NUL bytes={stats['nul']}  "
+              f"non-UTF-8 bytes={stats['raw']}  literal markers={stats['literal']}", flush=True)
     return count
 
 
@@ -307,7 +371,8 @@ def verify_table_values(source, target, table, columns, col_types=None):
     pg_name = sql.Identifier("public", table)
     pg_fields = sql.SQL(", ").join(map(sql.Identifier, columns))
     target.execute(sql.SQL("SELECT {} FROM {}").format(pg_fields, pg_name))
-    pg_count, pg_digest = multiset_digest(target, col_types=col_types)
+    decoded = (tuple(decode_text(v) for v in row) for row in target)
+    pg_count, pg_digest = multiset_digest(decoded, col_types=col_types)
 
     if (oracle_count, oracle_digest) != (pg_count, pg_digest):
         raise ValueError(
@@ -335,6 +400,15 @@ def validate(target):
     finally:
         if can_attach:
             conn.remove_notice_handler(_audit_notice_handler)
+    # loader_get_character_name_list returns epoch seconds to BindableInt32.
+    # CharacterNameLocator then adds seven hours before sending another int32.
+    for column in ("create_time", "last_login_time"):
+        target.execute(sql.SQL("""
+            select 1 from players where floor(extract(epoch from {}))
+                not between -2147483648 and 2147483647 - 7 * 3600 limit 1
+        """).format(sql.Identifier(column)))
+        if target.fetchone():
+            raise ValueError(f"players.{column} is outside the 32-bit character time range")
     # A gap in a reserved range is legitimate. An allocated object or message
     # inside a free range would allow the server to issue the same ID twice.
     for table, column in [("objects", "object_id"), ("messages", "message_id")]:
@@ -363,20 +437,22 @@ def migrate(oracle, postgres, verify=False):
         if target.fetchone()[0] is not None:
             raise ValueError("Target already contains a schema. Import into an empty database")
         target.execute((ROOT / "schema.sql").read_text())
+        target.execute((ROOT / "text.sql").read_text())
         count = rows = 0
         copied = []
+        col_types_map, limits = column_metadata(target)
+        source.outputtypehandler = oracle_text_handler
         for table, columns in tables(source, target):
-            rows += copy_table(source, target, table, columns)
+            rows += copy_table(source, target, table, columns, col_types_map[table], limits[table])
             copied.append((table, columns))
             count += 1
         expected_sequences = restore_sequences(source, target)
         validate(target)
         if verify:
-            col_types_map = column_types(target)
             verified_rows = 0
             for table, columns in copied:
                 verified_rows += verify_table_values(
-                    source, target, table, columns, col_types=col_types_map.get(table)
+                    source, target, table, columns, col_types=col_types_map[table]
                 )
             verify_sequences(target, expected_sequences)
             print(f"Verified multiset checksums for {verified_rows} rows across {count} tables and {len(expected_sequences)} sequences.", flush=True)

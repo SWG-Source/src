@@ -58,6 +58,22 @@ begin
     select * into verify from loader_verify_character(sid, hero, null);
     assert verify.approved = 'Y' and verify.container_id = house and verify.z = -7400;
     assert (select approved = 'N' from loader_verify_character(sid+1, hero, null));
+    -- A cross-scene parent cannot provide coordinates. It still counts
+    -- for cycle detection, just like a player-controlled parent.
+    update objects set scene_id = 'naboo' where object_id = cell;
+    assert (select container_id = hero and x = 0 and containment_check = 3
+            from loader_verify_character(sid, hero, null));
+    update objects set contained_by = hero where object_id = cell;
+    assert (select approved = 'N' from loader_verify_character(sid+1, hero, null));
+    assert (select contained_by = cell from objects where object_id = hero);
+    assert (select approved = 'Y' and container_id = hero and containment_check = 4
+            from loader_verify_character(sid, hero, null));
+    assert (select contained_by = 0 and load_with = hero from objects where object_id = hero);
+    update objects set contained_by = cell where object_id = hero;
+    update objects set scene_id = 'tatooine', player_controlled = 'Y', contained_by = cell where object_id = cell;
+    assert (select containment_check = 4 from loader_verify_character(sid, hero, null));
+    update objects set contained_by = house, load_with = house, player_controlled = 'N' where object_id = cell;
+    update objects set contained_by = cell where object_id = hero;
     update creature_objects set ws_x = 1, ws_y = 2, ws_z = 3 where object_id = hero;
     assert (select x = 1 and y = 2 and z = 3 from loader_verify_character(sid, hero, null));
     assert (select is_found = 1 from loader_locate_structure(house));
@@ -79,7 +95,9 @@ begin
     perform objvar_names_add_name(920001,'test.property');
     perform persister_add_object_variable_batch(array[item],'{920001}','{2}','{"a,b"}',1);
     assert (select value = 'a,b' from loader_load_object_variables() where object_id = item);
-    perform persister_update_object_variable_batch(array[item],'{920001}','{2}','{NULL}',1);
+    perform persister_add_object_variable_batch(array[item,item],'{920001,920001}','{2,2}','{b,c}',2);
+    assert (select value = 'c' from loader_load_object_variables() where object_id = item);
+    perform persister_update_object_variable_batch(array[item,item],'{920001,920001}','{2,2}','{d,NULL}',2);
     assert (select value is null from loader_load_object_variables() where object_id = item);
     perform persister_remove_object_variable_batch(array[item],'{920001}',1);
     assert not exists (select 1 from loader_load_object_variables() where object_id = item);
@@ -103,22 +121,40 @@ begin
     assert (select active = 'Y' from loader_load_waypoint() where object_id = hero);
     perform persister_save_resource_type(array[item],'{ore}','{metal}','{quality 123}','{seed}','{100}',1);
     assert (select resource_name = 'ore' from loader_load_resource_types() where resource_id = item);
-    perform persister_save_bounty_hunter_target(array[hero],array[item],1);
+    perform persister_save_resource_type(array[item,item],'{stone,steel}','{rock,metal}',
+        '{a,b}','{c,d}','{10,-1}',2);
+    assert (select resource_name = 'steel' and depleted_timestamp = -1 from resource_types where resource_id = item);
+    perform persister_save_bounty_hunter_target(array[hero,hero],array[house,item],2);
     assert (select target_id = item from loader_load_bounty_hunter_targets() where object_id = hero);
     perform persister_save_bounty_hunter_target(array[hero],'{0}',1);
 
     perform cm_persister_insert_auction_locations(array[house],'{bazaar}',array[hero],'{0.25}',
         array[house],'{0}','{0}','{0}','{0}','{Y}','{10}',1);
+    assert (select sales_tax = 0 from auction_locations where location_id = house);
+    update auction_locations set sales_tax = -0.5 where location_id = house;
+    assert (select sales_tax = -1 from cm_loader_get_location_list() where location_id = house);
+    assert (select sales_tax = -0.5 from auction_locations where location_id = house);
     perform cm_persister_update_auction_locations(array[house],'{NULL}','{NULL}','{0.5}',
         '{NULL}','{NULL}','{NULL}','{NULL}','{NULL}','{NULL}','{NULL}',1);
-    assert (select location_name = 'bazaar' and sales_tax = 0.5 from cm_loader_get_location_list() where location_id = house);
+    assert (select location_name = 'bazaar' and sales_tax = 1 from cm_loader_get_location_list() where location_id = house);
     perform cm_persister_insert_market_auctions(array[item],array[hero],array[hero],array[house],'{1}',
         '{100}','{5}','{NULL}','{desc}','{12}','{ring}','{10}','{1}','{1}','{-1}',1);
-    perform cm_persister_insert_market_auction_bids(array[item],array[hero],'{7}','{10}',1);
-    perform cm_persister_insert_auction_attributes(array[item],'{metal}','{silver}',1);
-    perform cm_persister_update_market_auctions(array[item],'{NULL}','{0}',1);
-    assert (select owner_id = hero and active = 0 from cm_loader_get_auction_list() where item_id = item);
-    assert (select bid = 7 from cm_loader_get_bid_list() where item_id = item);
+    perform cm_persister_update_auction_locations(array[house,house],'{shop,NULL}','{NULL,NULL}','{NULL,7.1}',
+        '{NULL,NULL}','{NULL,NULL}','{NULL,NULL}','{NULL,NULL}','{NULL,NULL}','{NULL,NULL}','{NULL,NULL}',2);
+    assert (select location_name = 'shop' and sales_tax = 7 from auction_locations where location_id = house);
+    -- A losing offer raises the current price without changing the
+    -- high bidder or the proxy limit. An outbid replaces all three.
+    perform cm_persister_insert_market_auction_bids(array[item,item],array[house,house],
+        '{1234,1351}','{1500,1500}',2);
+    assert (select bidder_id=house and bid=1351 and max_proxy_bid=1500
+        from cm_loader_get_bid_list() where item_id=item);
+    perform cm_persister_insert_market_auction_bids(array[item],array[hero],'{1700}','{1900}',1);
+    perform cm_persister_insert_auction_attributes(array[item,item],'{metal,metal}','{silver,gold}',2);
+    assert (select attribute_value = 'silver' from cm_loader_get_auction_attributes() where item_id = item);
+    perform cm_persister_update_market_auctions(array[item,item],array[bag,null],'{NULL,0}',2);
+    assert (select owner_id = bag and active = 0 from cm_loader_get_auction_list() where item_id = item);
+    assert (select bidder_id=hero and bid=1700 and max_proxy_bid=1900
+        from cm_loader_get_bid_list() where item_id=item);
     perform cm_persister_delete_auction_locations(array[house],1);
     assert not exists(select 1 from cm_loader_get_bid_list() where item_id = item);
     assert not exists(select 1 from cm_loader_get_auction_attributes() where item_id = item);

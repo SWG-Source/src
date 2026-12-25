@@ -58,24 +58,20 @@ class ImportOracleHelpersTest(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn("--verify --commit", run.stderr)
 
-    def test_auction_separator_is_specific_to_item_name(self):
-        columns = ["item_name", "user_description"]
-        rows = [
-            ("Batterie étoile\0      5", "unchanged\0text"),
-            ("Ore\0 (iron)\0     10", None),
-            ("Normal", "description"),
-            ("Existing\tseparator", None),
-            (None, None),
-        ]
-        for table in ("market_auctions", "unrelated"):
-            source = _make_fake_oracle_connection({table: columns}, {table: rows}, {})
-            with source.cursor() as cur:
-                actual = list(import_oracle.oracle_rows(cur, table, columns))
-            expected = list(rows)
-            if table == "market_auctions":
-                expected[0] = ("Batterie étoile\t      5", "unchanged\0text")
-                expected[1] = ("Ore\t (iron)\t     10", None)
-            self.assertEqual(actual, expected)
+    def test_text_is_lossless_in_every_column(self):
+        markers = "".join(chr(0xF0000 + i) for i in range(256))
+        samples = ("Batterie étoile\0      5", "Ore\t\0 (iron)\0     10",
+                   "\0", "\0" * 4000, "Existing\tseparator", "🛰️", markers,
+                   markers + "\0\t" + markers, "NULL", "", None, 42,
+                   bytes(range(256)).decode("utf-8", "surrogateescape"))
+        for raw in samples:
+            encoded = import_oracle.encode_text(raw)
+            if isinstance(raw, str):
+                self.assertNotIn("\0", encoded)
+                self.assertLessEqual(len(encoded), len(raw.encode("utf8", "surrogateescape")))
+            self.assertEqual(import_oracle.decode_text(encoded), raw)
+        self.assertNotEqual(import_oracle.encode_text("a\tb"), import_oracle.encode_text("a\0b"))
+        self.assertEqual(import_oracle.encode_text("a\0b"), "a\U000f0000b")
 
     def test_canonicalize_null_and_empty_string_match(self):
         self.assertEqual(
@@ -185,13 +181,13 @@ class ImportOracleHelpersTest(unittest.TestCase):
             import_oracle.canonicalize_value(1.5, pg_type="float4"),
         )
 
-        # bpchar: Oracle CHAR blank padding matches trimmed values and NULL.
+        # CHAR padding is insignificant, but a blank flag differs from NULL.
         self.assertEqual(
             import_oracle.canonicalize_value("Y   ", pg_type="bpchar"),
             import_oracle.canonicalize_value("Y", pg_type="bpchar"),
         )
-        self.assertEqual(
-            import_oracle.canonicalize_value("   ", pg_type="bpchar"),
+        self.assertNotEqual(
+            import_oracle.canonicalize_value(" ", pg_type="bpchar"),
             import_oracle.canonicalize_value(None, pg_type="bpchar"),
         )
         self.assertNotEqual(
@@ -213,7 +209,7 @@ class ImportOracleHelpersTest(unittest.TestCase):
             (2, Decimal("-0.0"), "   "),
         ]
         pg_rows = [
-            (2, 0.0, None),
+            (2, 0.0, " "),
             (1, 4.0399, "Y"),
         ]
         self.assertEqual(
@@ -379,11 +375,12 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
                 row_for("free_object_ids", {"start_id": 1000000, "end_id": None})
             ],
             "cluster_list": [
-                row_for("cluster_list", {"id": 1, "name": "TestCluster", "address": "127.0.0.1", "group_id": 1})
+                row_for("cluster_list", {"id": 1, "name": "TestCluster", "address": "127.0.0.1", "group_id": 1, "secret": " "})
             ],
             "market_auctions": [
                 row_for("market_auctions", {
-                    "item_id": 500003, "item_name": "Droid Battery\0      5",
+                    "item_id": 500003, "item_name": "Droid\tBattery\0      5",
+                    "user_description": "A\0B\U000f0000C\udcff",
                     "item_size": 1, "object_template_id": 100,
                 })
             ],
@@ -446,7 +443,7 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
                     "object_id": 500001,
                     "name_id": 42,
                     "type": 2,
-                    "value": "ok",
+                    "value": "ok\0\0\t\U000f00ff",
                     "detached": 0,
                 })
             ],
@@ -484,7 +481,13 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
         }
 
         # Happy path: full 79-table copy, sequence restore, audit_pg.sql, and multiset verify.
-        count, rows = self._run_migrate_in_temp_db(table_columns, table_rows, sequences)
+        with mock.patch("builtins.print") as log:
+            count, rows = self._run_migrate_in_temp_db(table_columns, table_rows, sequences)
+        log.assert_any_call("  market_auctions.item_name  packed rows=1  NUL bytes=1  "
+                            "non-UTF-8 bytes=0  literal markers=0", flush=True)
+        log.assert_any_call("  market_auctions.user_description  packed rows=1  NUL bytes=1  "
+                            "non-UTF-8 bytes=1  literal markers=1", flush=True)
+        self.assertNotIn("Droid", str(log.call_args_list))
         self.assertEqual(count, 79)
         self.assertEqual(rows, sum(len(v) for v in table_rows.values()))
 
@@ -503,13 +506,39 @@ class ImportOracleLiveMigrateTest(unittest.TestCase):
             self._run_migrate_in_temp_db(table_columns, bad_rows, sequences)
         self.assertIn("Integer audit failed", str(ctx.exception))
 
-        # Negative control 3: tampered PG row caught by verify_table_values().
+        # Character counts alone allow an unreadable 4002-byte description.
+        for table, column, value, problem in (
+            ("market_auctions", "user_description", "星" * 1334, "requires 4002 UTF-8 bytes"),
+            ("objects", "x", float("inf"), "is not finite"),
+        ):
+            bad_rows = {k: list(v) for k, v in table_rows.items()}
+            bad = list(bad_rows[table][0])
+            bad[table_columns[table].index(column)] = value
+            bad_rows[table] = [tuple(bad)]
+            with self.assertRaisesRegex(ValueError, f"{table}.{column} row 1 {problem}"):
+                self._run_migrate_in_temp_db(table_columns, bad_rows, sequences)
+
+        # The two character timestamps are narrowed before and after a
+        # seven-hour adjustment. Other table timestamps are not on this path.
+        for column, seconds in (("create_time", -2147483649), ("last_login_time", 2147483648 - 7 * 3600)):
+            bad_rows = {k: list(v) for k, v in table_rows.items()}
+            bad = list(bad_rows["players"][0])
+            bad[table_columns["players"].index(column)] = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=seconds)
+            bad_rows["players"] = [tuple(bad)]
+            with self.assertRaisesRegex(ValueError, f"players.{column} is outside"):
+                self._run_migrate_in_temp_db(table_columns, bad_rows, sequences)
+
+        # Tampered PG row caught by verify_table_values().
         def tamper_and_verify(oracle_conn, target_conn):
             with oracle_conn.cursor() as src, target_conn.cursor() as dst:
-                col_types = import_oracle.column_types(dst)
+                col_types, _ = import_oracle.column_metadata(dst)
                 dst.execute("SELECT item_name FROM market_auctions WHERE item_id = 500003")
-                self.assertEqual(dst.fetchone(), ("Droid Battery\t      5",))
-                dst.execute("UPDATE market_auctions SET item_name = 'Droid Battery' WHERE item_id = 500003")
+                self.assertEqual(dst.fetchone(), ("Droid\tBattery\U000f0000      5",))
+                dst.execute("SELECT user_description FROM market_auctions WHERE item_id = 500003")
+                self.assertEqual(import_oracle.decode_text(dst.fetchone()[0]), "A\0B\U000f0000C\udcff")
+                # The old lossy NUL-to-tab transform must now fail verification.
+                dst.execute("UPDATE market_auctions SET item_name = %s WHERE item_id = 500003",
+                            ("Droid\tBattery\t      5",))
                 with self.assertRaisesRegex(ValueError, "Value verification mismatch in market_auctions"):
                     import_oracle.verify_table_values(
                         src, dst, "market_auctions", table_columns["market_auctions"],

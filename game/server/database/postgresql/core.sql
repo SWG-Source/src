@@ -8,6 +8,15 @@ begin
     end if;
 end $$;
 
+-- UPDATE ... FROM chooses only one matching source row. ON CONFLICT
+-- cannot update the same row twice. Only split batches that need ordering.
+create or replace function swg_repeated_ids(ids bigint[])
+returns boolean language sql immutable strict as $$
+    select cardinality(ids) > 1 and exists (
+        select from unnest(ids) v(id) group by id having count(*) > 1
+    )
+$$;
+
 create or replace function loader_get_version_number()
 returns table (version_number integer, min_version_number integer) language sql stable as $$
     select v.version_number, v.min_version_number from version_number v

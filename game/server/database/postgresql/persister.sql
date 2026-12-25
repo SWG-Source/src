@@ -55,7 +55,9 @@ returns void language plpgsql as $$
 begin
     perform swg_check_batch(n, cardinality(ids), cardinality(names), cardinality(types), cardinality(vals));
     insert into object_variables(object_id, name_id, type, value, detached)
-    select v.*, 0 from unnest(ids, names, types, vals) v
+    select distinct on (id, name) id, name, typ, val, 0
+    from unnest(ids, names, types, vals) with ordinality v(id, name, typ, val, seq)
+    order by id, name, seq desc
     on conflict (object_id, name_id) do update
     set type = excluded.type, value = excluded.value, detached = 0;
 end $$;
@@ -66,7 +68,9 @@ returns void language plpgsql as $$
 begin
     perform swg_check_batch(n, cardinality(ids), cardinality(names), cardinality(types), cardinality(vals));
     update object_variables t set type = v.type, value = v.value, detached = 0
-    from unnest(ids, names, types, vals) v(id, name_id, type, value)
+    from (select distinct on (id, name_id) id, name_id, type, value
+          from unnest(ids, names, types, vals) with ordinality u(id, name_id, type, value, seq)
+          order by id, name_id, seq desc) v
     where t.object_id = v.id and t.name_id = v.name_id;
 end $$;
 
@@ -193,7 +197,10 @@ begin
             then (select reason_code from delete_reasons where tag = 'ContainerDeleted')
             else v.reason end,
         load_with = null, deleted_date = current_timestamp
-    from unnest(ids, reasons) v(id, reason) where t.load_with = v.id;
+    -- The first delete clears load_with, so later deletes no longer match.
+    from (select distinct on (id) id, reason
+          from unnest(ids, reasons) with ordinality u(id, reason, seq)
+          order by id, seq) v where t.load_with = v.id;
 end $$;
 
 create or replace function persister_save_resource_type(ids bigint[], names varchar[], classes varchar[],
@@ -203,7 +210,10 @@ begin
     perform swg_check_batch(n, cardinality(ids), cardinality(names), cardinality(classes),
         cardinality(attrs), cardinality(seeds), cardinality(depleted));
     insert into resource_types(resource_id, resource_name, resource_class, attributes, fractal_seeds, depleted_timestamp)
-    select * from unnest(ids, names, classes, attrs, seeds, depleted)
+    select distinct on (id) id, name, class, attributes, seeds_value, depleted_value
+    from unnest(ids, names, classes, attrs, seeds, depleted) with ordinality
+        v(id, name, class, attributes, seeds_value, depleted_value, seq)
+    order by id, seq desc
     on conflict (resource_id) do update set resource_name = excluded.resource_name,
         resource_class = excluded.resource_class, attributes = excluded.attributes,
         fractal_seeds = excluded.fractal_seeds, depleted_timestamp = excluded.depleted_timestamp;
@@ -213,7 +223,9 @@ create or replace function persister_save_bounty_hunter_target(ids bigint[], tar
 returns void language plpgsql as $$
 begin
     perform swg_check_batch(n, cardinality(ids), cardinality(targets));
-    insert into bounty_hunter_targets(object_id, target_id) select * from unnest(ids, targets)
+    insert into bounty_hunter_targets(object_id, target_id)
+    select distinct on (id) id, target from unnest(ids, targets) with ordinality v(id, target, seq)
+    order by id, seq desc
     on conflict (object_id) do update set target_id = excluded.target_id;
     delete from bounty_hunter_targets where target_id = 0;
 end $$;

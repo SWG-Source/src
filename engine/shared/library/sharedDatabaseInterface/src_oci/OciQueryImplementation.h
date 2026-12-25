@@ -83,7 +83,8 @@ namespace DB
 			OCIBind *bindp;
 			int16 indicator;
 			uint16 length;
-			bool stringAdjust;
+			char *textParameter;
+			int textCapacity;
 			size_t m_numElements;
 			int16 *m_indicatorArray;
 			uint16 *m_lengthArray;
@@ -97,8 +98,9 @@ namespace DB
 		bool defineArrayOfStruct(BindRec &br);
 		bool bindIntegerCol(Bindable &owner, void *buffer, int size);
 		bool bindIntegerParameter(Bindable &owner, void *buffer, int size);
+		bool bindTextParameter(Bindable &owner, void *data, int capacity);
 		bool preprocessBinds();
-		void postProcessResults(size_t rowsFetched);
+		bool postProcessResults(size_t rowsFetched);
 		bool getRowsFetched(unsigned int &rows);
 		int finishFetch(unsigned int rows);
 		

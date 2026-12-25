@@ -58,7 +58,7 @@ class TaskGetCharactersForAccount:public DB::TaskRequest
 		struct CharacterRow
 		{
 			DB::BindableNetworkId characterId;
-			DB::BindableString< 40 > characterName;
+			DB::BindableString<127> characterName;
 		};
 
 	  private:

@@ -11,6 +11,7 @@
 // ======================================================================
 
 #include "sharedDatabaseInterface/DbBindableBase.h"
+#include <cstring>
 
 #include "UnicodeUtils.h"
 
@@ -26,6 +27,10 @@ namespace DB
 	public:
 
 		~BindableUnicodeBase();
+
+		// Convert at the database boundary, before measuring the byte limit.
+		static std::string toDatabase(Unicode::String const &value);
+		static Unicode::String fromDatabase(std::string const &value);
 
 		void *getBuffer();
 		int getS();
@@ -139,6 +144,12 @@ namespace DB
 /** Copy the string to a Unicode String class
  */
 		Unicode::String getValue() const;
+		// A snapshot copy must keep the fetched byte sequence intact, even
+		// when converting it to UTF-16 and back would change its length.
+		std::string getDatabaseBytes() const
+		{
+			return isNull() ? std::string() : std::string(m_value, static_cast<size_t>(indicator));
+		}
 
 /** Set the value of the bindable string from a String class.  See also setValue(const char*).
  */
@@ -178,45 +189,22 @@ namespace DB
 	BindableUnicode<S>::BindableUnicode(const BindableUnicode<S> &rhs)
 	: BindableUnicodeBase(m_value, S, rhs)
 	{
-		strncpy(m_value,rhs.m_value,S+1);
+		std::memcpy(m_value, rhs.m_value, S + 1);
 	}
  
 	template<int S>
 	Unicode::String BindableUnicode<S>::getValue() const
 	{
-		if (isNull())
-		{
-			return Unicode::String();
-		}
-		else
-		{
-			Unicode::String str;
-			std::basic_string<char> cstr (m_value, m_value + indicator);
-			str = Unicode::utf8ToWide(cstr);
-			return str;
-
-		//-- Justin Randall [4/11/2001 5:56:56 PM] --
-			// @todo : value is currently a char, should be an short or Unicode::String::value_type or wchar_t
-			//return Unicode::String(Unicode::narrowToWide(m_value));
-		}
+		return isNull() ? Unicode::String() : fromDatabase(getDatabaseBytes());
 	}
 
 	template<int S>
 	void BindableUnicode<S>::setValue(const Unicode::String &buffer)
 	{
-                std::string str;
-                str = Unicode::wideToUTF8(buffer, str);
-
-                size_t bufsize = str.size();
-
-                if (bufsize >= S) {
-                        WARNING(true, ("Attmpted to insert %s which is too long. Truncating.", str.c_str()));
-                        indicator = S;
-                } else {
-                        indicator = static_cast<int>(bufsize); // bufsize < S, so it fits the int
-                }	
-
-		memcpy(m_value, str.c_str(), indicator);	
+		std::string const str = toDatabase(buffer);
+		WARNING(str.size() > S, ("Truncating Unicode database value of %zu bytes to %d.", str.size(), S));
+		indicator = str.size() > S ? S : static_cast<int>(str.size());
+		std::memcpy(m_value, str.data(), indicator);
 		m_value[indicator] = '\0';
 	}
 

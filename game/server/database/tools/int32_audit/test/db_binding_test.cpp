@@ -15,17 +15,16 @@
 #include "sharedDatabaseInterface/Bindable.h"
 #include "sharedDatabaseInterface/BindableNetworkId.h"
 #include "sharedDatabaseInterface/DbBindableVarray.h"
+#include "sharedDatabaseInterface/BufferString.h"
 #include "sharedDatabaseInterface/DbCheckedConversion.h"
 #include "sharedDatabaseInterface/DbQuery.h"
 #include "sharedDatabaseInterface/DbServer.h"
 #include "sharedDatabaseInterface/DbSession.h"
 
 #include "TestConnection.h"
-#ifdef DBLIBRARY_POSTGRESQL
-#include "PostgresAuctionName.h"
-#endif
 
 #include <cstdio>
+#include <limits>
 #include <type_traits>
 #include <utility>
 #include <cstdint>
@@ -201,6 +200,19 @@ public:
 	DB::BindableDouble coordinate, outputCoordinate;
 };
 
+class IdQuery : public DB::Query
+{
+public:
+	explicit IdQuery(std::string const &expression) : m_expression(expression) {}
+	void getSQL(std::string &sql) override { sql = "select " + m_expression; }
+	bool bindParameters() override { return true; }
+	bool bindColumns() override { return bindCol(id); }
+	QueryMode getExecutionMode() const override { return MODE_SQL; }
+	DB::BindableNetworkId id;
+private:
+	std::string m_expression;
+};
+
 class AllocateQuery : public DB::Query
 {
 public:
@@ -224,6 +236,40 @@ public:
 };
 
 #endif
+
+class ReuseTextQuery : public DB::Query
+{
+public:
+	void getSQL(std::string &sql) override
+	{
+		sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+			? "select $1::text, $2::text, $3::char(1), $4::bigint"
+			: "select :s, :u, :b, :n from dual";
+	}
+	bool bindParameters() override { return bindParameter(s) && bindParameter(u) && bindParameter(b) && bindParameter(n); }
+	bool bindColumns() override { return bindCol(outS) && bindCol(outU) && bindCol(outB) && bindCol(outN); }
+	QueryMode getExecutionMode() const override { return MODE_SQL; }
+
+	DB::BindableString<4> s, outS;
+	DB::BindableUnicode<4> u, outU;
+	DB::BindableBool b, outB;
+	DB::BindableInt64 n, outN;
+};
+
+class FlagQuery : public DB::Query
+{
+public:
+	void getSQL(std::string &sql) override
+	{
+		sql = "select cast('Y' as char(1)), cast('1' as char(1)), cast(' ' as char(1)), cast('0' as char(1))";
+		if (getProtocol() != DB::PROTOCOL_POSTGRESQL)
+			sql += " from dual";
+	}
+	bool bindParameters() override { return true; }
+	bool bindColumns() override { return bindCol(yes) && bindCol(one) && bindCol(blank) && bindCol(zero); }
+	QueryMode getExecutionMode() const override { return MODE_SQL; }
+	DB::BindableBool yes, one, blank, zero;
+};
 
 class NullQuery : public DB::Query
 {
@@ -296,18 +342,72 @@ int main()
 	if (!session)
 		return 1;
 	session->setFatalOnError(false);
+	{
+		// OCI used to add a terminator to the input indicator on every
+		// execution and discard all following bytes at the first NUL.
+		ReuseTextQuery q;
+		std::string const raw("a\0\tb", 4);
+		// Keep this shared test valid with legacy US7ASCII OCI clients.
+		Unicode::String const wide = Unicode::String(2, uint16('x')) + uint16(0) + uint16('z');
+		q.s = raw;
+		q.u = wide;
+		q.b = true;
+		q.n = INT64_MIN;
+		bool ok = true;
+		for (int i = 0; i < 4 && ok; ++i)
+		{
+			ok = session->exec(&q) && q.fetch() == 1 &&
+				*q.s.getIndicator() == 4 && *q.u.getIndicator() == 4 && *q.b.getIndicator() == 1 &&
+				*q.n.getIndicator() == 20 && q.s.getValueASCII() == raw && q.outS.getValueASCII() == raw &&
+				q.u.getValue() == wide && q.outU.getValue() == wide && q.outB.getValue() &&
+				q.outN.getValue() == INT64_MIN && q.fetch() == 0;
+			q.done();
+		}
+		check(ok, "reuse exact-length, embedded NUL, flag and int64 parameters without growing them");
+		check(DB::BufferString(q.outS).getValueASCII() == q.s.getValueASCII() &&
+			DB::BufferString(q.outU).getValue() == wide, "snapshot copies retain bytes beyond NUL");
+		check(DB::BufferString(DB::BindableString<4>()).isNull() &&
+			DB::BufferString(DB::BindableUnicode<4>()).isNull(), "snapshot copies retain NULL");
+		q.s = std::string();
+		q.u.setNull();
+		q.b.setNull();
+		q.n.setNull();
+		check(session->exec(&q) && q.fetch() == 1 && q.outS.isNull() && q.outU.isNull() &&
+			q.outB.isNull() && !q.outB.getValue() && q.outN.isNull() && q.outN.getValue() == 0,
+			"empty and NULL clear previous text, flag and int64 values");
+		q.done();
+	}
+	{
+		FlagQuery flags;
+		check(session->exec(&flags) && flags.fetch() == 1 && flags.yes.getValue() &&
+			!flags.one.getValue() && !flags.blank.getValue() && !flags.blank.isNull() &&
+			!flags.zero.getValue(), "only Y sets a legacy CHAR(1) flag, including blank and numeric flags");
+		flags.done();
+	}
 
 	// --- scratch table (DDL commits, so before the transaction) ---
 #ifdef DBLIBRARY_POSTGRESQL
 	check(run(session, "create temporary table int32test_values (seq integer, v bigint)"), "create temporary int32test_values");
 	{
+		// Include isolated surrogates, NUL, both ends of the reserved
+		// private-use interval and the largest Unicode scalar value.
+		Unicode::String units;
+		for (unsigned i = 0; i <= 0xffff; ++i)
+			units += uint16(i);
+		units += uint16(0xdb80);
+		units += uint16(0xdc00);
+		units += uint16(0xdb80);
+		units += uint16(0xdcff);
+		units += uint16(0xdbff);
+		units += uint16(0xdfff);
+		check(DB::BindableUnicodeBase::fromDatabase(DB::BindableUnicodeBase::toDatabase(units)) == units,
+			"round-trip every UTF-16 code unit and supplementary boundaries");
 		TextArrayQuery q;
 		std::string const special = "a,b{c}\"\\' \n\t";
 		check(q.items.create(session, "VAOFSTRING", parameters.schemaOwner(), 64), "create string array");
 		check(q.items.push_back(special) && q.items.push_back(std::string("NULL")) &&
 			q.items.push_back(std::string()) && q.items.push_back(true, special), "bind quoted, literal NULL, empty and null items");
-		check(!q.items.push_back(std::string("a\0b", 3)) && !q.items.push_back(std::string(65, 'x')),
-			"reject embedded NULs and oversized array items");
+		check(!q.items.push_back(std::string(65, 'x')), "reject oversized array items");
 		q.coordinate.setValue(0.0000000000000007321);
 		q.label.setValue(Unicode::utf8ToWide("M\xc3\xb6we \xe6\x98\x9f"));
 		check(session->exec(&q), "execute string array with scalar parameters");
@@ -322,13 +422,37 @@ int main()
 			q.item.getValueASCII() == "second" && q.fetch() == 0, "reuse query with a different array");
 		q.items.clear();
 		Unicode::String const plain = Unicode::utf8ToWide("Batterie étoile");
-		Unicode::String const auction = plain + uint16(0) + Unicode::utf8ToWide("      5");
-		check(PostgresAuctionName::encode(plain) == plain, "plain auction name unchanged");
-		q.label.setValue(PostgresAuctionName::encode(auction));
-		check(q.items.push_back(false, q.label.getValue()) && session->exec(&q) && q.fetch() == 1 &&
-			q.item.getValueASCII() == "Batterie étoile\t      5" &&
-			PostgresAuctionName::decode(q.outputLabel.getValue()) == auction && q.fetch() == 0,
-			"auction name uses a tab in PostgreSQL and restores the NUL and quantity on load");
+		Unicode::String const auction = plain + uint16('\t') + uint16(0) + Unicode::utf8ToWide(" (iron)      5") + uint16(0);
+		q.label.setValue(auction);
+		DB::BindableUnicode<64> const copied(q.label);
+		check(copied.getValue() == auction, "copy a Unicode string containing delimiters");
+		check(q.items.push_back(false, copied.getValue()) && session->exec(&q) && q.fetch() == 1 &&
+			q.item.getValueASCII() == Unicode::wideToUTF8(auction) &&
+			q.outputLabel.getValue() == auction && q.fetch() == 0,
+			"preserve literal tabs and multiple NULs in scalar and array auction names");
+		q.items.clear();
+		Unicode::String const pairs = Unicode::String(56, uint16('x')) +
+			uint16(0xd83c) + uint16(0xdfb2) + uint16(0xdb80) + uint16(0xdc00);
+		q.label.setValue(pairs);
+		check(q.items.push_back(pairs) && session->exec(&q) && q.fetch() == 1 &&
+			q.item.getValueASCII() == std::string(56, 'x') + "\xf0\x9f\x8e\xb2\xf3\xb0\x80\x80" &&
+			q.outputLabel.getValue() == pairs && q.fetch() == 0,
+			"supplementary Unicode and literal escape at the 64-byte boundary");
+		DB::BufferString const saved(q.outputLabel);
+		check(saved.getValue() == pairs && saved.getValueASCII() == q.item.getValueASCII(),
+			"copy a full-width Unicode column without growing surrogate pairs");
+		q.items.clear();
+		std::string const raw = std::string("\0\t\xff\xf3\xb0\x80\x80", 7) + std::string(57, '\0');
+		DB::BindableString<64> assigned;
+		assigned = raw;
+		DB::BindableString<64> const rawCopy(assigned);
+		char rawBuffer[65];
+		check(std::string(rawCopy.getValue(rawBuffer, sizeof(rawBuffer)), 64) == raw && !rawBuffer[64],
+			"copy the bytes following the first NUL into a caller buffer");
+		q.label.setValue(Unicode::String(64, uint16(0)));
+		check(q.items.push_back(rawCopy.getValueASCII()) && session->exec(&q) && q.fetch() == 1 &&
+			q.item.getValueASCII() == raw && q.outputLabel.getValue() == q.label.getValue() &&
+			!q.outputLabel.isNull() && q.fetch() == 0, "raw bytes and NULs at the exact decoded byte limit");
 		q.done();
 	}
 #else
@@ -408,7 +532,13 @@ int main()
 		q.n.setNull();
 		q.s.setNull();
 		check(session->exec(&q), "PL/SQL in/out int and string parameters (bind lengths through preprocessBinds)");
-		check(q.n.getValue() == 42 && q.s.getValueASCII() == "abcx", "out parameters: 42, \"abcx\"");
+		check(q.n.getValue() == 42 && q.s.getValueASCII() == "abcx" && q.t.getValueASCII() == "abc",
+			"PL/SQL input length unchanged and output parameters correct");
+		q.done();
+		std::string const raw = std::string(17, 'a') + std::string("\0b", 2);
+		q.t = raw;
+		check(session->exec(&q) && q.t.getValueASCII() == raw && q.s.getValueASCII() == raw + 'x' &&
+			!static_cast<char *>(q.s.getBuffer())[20], "PL/SQL input and full output preserve embedded NUL");
 		q.done();
 	}
 #endif
@@ -478,6 +608,32 @@ int main()
 		q.done();
 	}
 
+	// --- a NULL fetched into a reused row must not inherit the previous batch's value ---
+	check(run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000101, 'int32test_a', 5)")
+		&& run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000102, 'int32test_b', 7)")
+		&& run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000103, 'int32test_c', null)"),
+		"seed resource types 770000101 (5), 770000102 (7), 770000103 (NULL)");
+	{
+		DepletedQuery q;
+		check(session->exec(&q), "exec depleted-timestamp cursor");
+		int rows;
+		int batch = 0;
+		bool inherited = true;
+		while ((rows = q.fetch()) > 0)
+		{
+			++batch;
+			if (batch == 1)
+				check(rows == 2 && q.m_data[0].ts.getValue() == 5 && q.m_data[1].ts.getValue() == 7, "batch 1: 5 and 7");
+			if (batch == 2)
+			{
+				DepletedRow const &r = q.m_data[0];
+				printf("  batch 2 row 0: isNull=%d uint32=%u double=%g bool=%d\n", r.ts.isNull() ? 1 : 0, r.ts.getValue(), r.d.getValue(), r.b.getValue() ? 1 : 0);
+				inherited = !(rows == 1 && r.ts.isNull() && r.ts.getValue() == 0 && r.d.getValue() == -999.0 && !r.b.getValue());
+			}
+		}
+		check(batch == 2 && !inherited, "NULL depleted_timestamp in a reused row reads NULL with the type's null value, not the previous batch's 5 (double and bool too)");
+		q.done();
+	}
 	// --- an int column outside int32 fails the load; nothing is clamped ---
 #ifndef DBLIBRARY_POSTGRESQL
 	check(run(session, "update objects set node_x = 3000000000 where object_id = 770000007"), "seed node_x = 3000000000 on object 770000007");
@@ -508,38 +664,43 @@ int main()
 		q.done();
 	}
 
-	// --- a NULL fetched into a reused row must not inherit the previous batch's value ---
-	check(run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000101, 'int32test_a', 5)")
-		&& run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000102, 'int32test_b', 7)")
-		&& run(session, "insert into resource_types (resource_id, resource_name, depleted_timestamp) values (770000103, 'int32test_c', null)"),
-		"seed resource types 770000101 (5), 770000102 (7), 770000103 (NULL)");
+#ifdef DBLIBRARY_POSTGRESQL
+	check(!session->commitTransaction(), "client-side fetch failure makes the entire snapshot rollback-only");
+	check(run(session, "do $$ begin if exists (select from objects where object_id=770000001) then "
+		"raise exception 'partial snapshot'; end if; end $$"), "rejected snapshot left no saved rows");
+	check(run(session, "insert into biographies(object_id,biography) values (770000192,'before error')"),
+		"stage data before a local bind error");
 	{
-		DepletedQuery q;
-		check(session->exec(&q), "exec depleted-timestamp cursor");
-		int rows;
-		int batch = 0;
-		bool inherited = true;
-		while ((rows = q.fetch()) > 0)
-		{
-			++batch;
-			if (batch == 1)
-				check(rows == 2 && q.m_data[0].ts.getValue() == 5 && q.m_data[1].ts.getValue() == 7, "batch 1: 5 and 7");
-			if (batch == 2)
-			{
-				DepletedRow const &r = q.m_data[0];
-				printf("  batch 2 row 0: isNull=%d uint32=%u double=%g bool=%d\n", r.ts.isNull() ? 1 : 0, r.ts.getValue(), r.d.getValue(), r.b.getValue() ? 1 : 0);
-				inherited = !(rows == 1 && r.ts.isNull() && r.ts.getValue() == 0 && r.d.getValue() == -999.0 && !r.b.getValue());
-			}
-		}
-		check(batch == 2 && !inherited, "NULL depleted_timestamp in a reused row reads NULL with the type's null value, not the previous batch's 5 (double and bool too)");
+		TextArrayQuery q;
+		// Simulate a corrupt bound buffer. setValue() would sanitize it first.
+		q.coordinate.setValue(1.0);
+		*static_cast<double *>(q.coordinate.getBuffer()) = std::numeric_limits<double>::infinity();
+		check(q.items.create(session, "VAOFSTRING", parameters.schemaOwner(), 64)
+			&& q.items.push_back(std::string("test")) && !session->exec(&q), "reject a non-finite scalar before execution");
 		q.done();
 	}
-	check(session->rollbackTransaction(), "rollback: the scratch schema is unchanged");
-#ifdef DBLIBRARY_POSTGRESQL
+	check(!session->setAutoCommitMode(true), "switching commit mode cannot commit after a bind error");
+	check(run(session, "do $$ begin if exists (select from biographies where object_id=770000192) then "
+		"raise exception 'partial save'; end if; end $$"), "failed mode change rolled back prior writes");
+	{
+		IdQuery q("v from (values ('-9223372036854775808'),('9223372036854775807'),(null)) t(v)");
+		check(session->exec(&q) && q.fetch() == 1 && q.id.getValue().getValue() == INT64_MIN &&
+			q.fetch() == 1 && q.id.getValue().getValue() == INT64_MAX &&
+			q.fetch() == 1 && q.id.isNull() && q.fetch() == 0, "signed 64-bit ID limits and NULL");
+		q.done();
+	}
+	for (char const *bad : {"'9223372036854775808'", "'-9223372036854775809'", "'1.5'", "'42x'", "''"})
+	{
+		IdQuery q(bad);
+		check(session->exec(&q) && q.fetch() < 0, "reject malformed or out-of-range IDs");
+		q.done();
+		check(session->rollbackTransaction(), "rollback after invalid ID");
+	}
 	check(!run(session, "select 1 / 0"), "server rejects an invalid statement");
 	check(!session->commitTransaction(), "failed transaction cannot report a successful commit");
 	check(session->reset() && run(session, "select 1"), "session usable after rollback and reset");
 #else
+	check(session->rollbackTransaction(), "rollback: the scratch schema is unchanged");
 	run(session, "drop function int32test_null_cursor");
 #endif
 	session->setAutoCommitMode(true);

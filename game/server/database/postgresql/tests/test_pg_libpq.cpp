@@ -6,7 +6,10 @@
 
 #include <libpq-fe.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <sstream>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -63,9 +66,80 @@ namespace
 			PQclear(res);
 		return ok;
 	}
+
+	std::string normalized(std::string name)
+	{
+		if (name.compare(0, 2, "m_") == 0)
+			name.erase(0, 2);
+		name.erase(std::remove(name.begin(), name.end(), '_'), name.end());
+		for (char &ch : name)
+			ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		return name;
+	}
+
+	void checkContracts(PGconn *conn)
+	{
+		// Prepare and describe, never execute, every fixed SWG statement.
+		// This uses the production translator, libpq's parameter inference,
+		// and the actual result columns of the installed functions and views.
+		std::string line;
+		size_t count = 0;
+		while (std::getline(std::cin, line))
+		{
+			std::istringstream input(line);
+			std::string label, slots, cursor, columns, source;
+			if (!std::getline(input, label, '\t') || !std::getline(input, slots, '\t') ||
+			    !std::getline(input, cursor, '\t') || !std::getline(input, columns, '\t') ||
+			    !std::getline(input, source))
+			{
+				expect(false, "invalid query inventory line");
+				continue;
+			}
+			DB::PostgresStatement st;
+			if (!st.prepare(source, std::stoul(slots), cursor == "1"))
+			{
+				expect(false, label + " SQL doesn't match its parameter bindings: " + source.substr(0, 80));
+				continue;
+			}
+			PGresult *plan = PQprepare(conn, "", st.sql.c_str(), 0, nullptr);
+			bool const ok = plan && PQresultStatus(plan) == PGRES_COMMAND_OK;
+			expect(ok, label + " " + PQerrorMessage(conn));
+			PQclear(plan);
+			if (!ok)
+				continue;
+			PGresult *meta = PQdescribePrepared(conn, "");
+			if (!meta || PQresultStatus(meta) != PGRES_COMMAND_OK)
+				expect(false, label + " failed to describe: " + PQerrorMessage(conn));
+			else
+			{
+				expect(PQnparams(meta) == static_cast<int>(st.inputs.size()), label + " input arity");
+				int const fields = PQnfields(meta);
+				if (!st.outputs.empty())
+					expect(fields == static_cast<int>(st.outputs.size()), label + " output arity");
+				std::istringstream members(columns);
+				int i = 0;
+				for (std::string member; std::getline(members, member, ','); ++i)
+				{
+					if (i >= fields || fields == 1)
+						continue;
+					std::string const actual = PQfname(meta, i);
+					size_t const split = member.find('|');
+					expect(normalized(actual) == normalized(member.substr(0, split)) ||
+					       normalized(actual) == normalized(member.substr(split + 1)),
+					       label + " column " + std::to_string(i + 1) + " expected " + member + " got " + actual);
+				}
+				if (i || cursor == "1")
+					expect(i == fields, label + " column count");
+				++count;
+			}
+			PQclear(meta);
+		}
+		expect(count != 0, "no server queries checked");
+		std::cout << "Described " << count << " fixed C++ query paths\n";
+	}
 }
 
-int main()
+int main(int argc, char **argv)
 {
 	char const *dbname = std::getenv("PGDATABASE");
 	if (!dbname || !*dbname)
@@ -188,6 +262,8 @@ int main()
 		expect(execOk(conn, "rollback"), "rollback allocator txn");
 	}
 
+	if (argc > 1 && std::string(argv[1]) == "--contracts")
+		checkContracts(conn);
 	PQfinish(conn);
 	if (g_failures != 0)
 	{

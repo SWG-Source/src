@@ -51,6 +51,19 @@ bool PostgresSession::connect()
 		disconnect();
 		return false;
 	}
+	// A manually launched server may bypass Ant. Never decode ordinary
+	// private-use characters in an unconverted world as escaped bytes.
+	PgResult format(PQexec(m_connection,
+		"select version = 1 and ascii(encoded_nul) = 983040 and current_setting('server_encoding') = 'UTF8' "
+		"from public.swg_text_format"), PQclear);
+	if (!format || PQresultStatus(format.get()) != PGRES_TUPLES_OK || PQntuples(format.get()) != 1 ||
+	    std::strcmp(PQgetvalue(format.get(), 0, 0), "t") != 0)
+	{
+		LOG("DatabaseError", ("Expected SWG PostgreSQL text format 1. Check the database and run ant update_swg with the world stopped. %s",
+		                      PQerrorMessage(m_connection)));
+		disconnect();
+		return false;
+	}
 	connected = true;
 	return true;
 }
@@ -62,11 +75,16 @@ bool PostgresSession::disconnect()
 	m_connection = nullptr;
 	connected = false;
 	m_autocommit = true;
+	m_rollbackOnly = false;
 	return true;
 }
 
 bool PostgresSession::error(char const *message)
 {
+	// Server errors abort a PostgreSQL transaction. Client-side failures
+	// (binds, result widths, conversion errors) must have the same effect.
+	if (!m_autocommit)
+		m_rollbackOnly = true;
 	LOG("DatabaseError", ("PostgreSQL: %s", message));
 	FATAL(getFatalOnError() || Server::getFatalOnError(), ("PostgreSQL: %s", message));
 	return false;
@@ -104,12 +122,20 @@ bool PostgresSession::setAutoCommitMode(bool autocommit)
 
 bool PostgresSession::commitTransaction()
 {
+	if (m_rollbackOnly)
+	{
+		rollbackTransaction();
+		return false;
+	}
 	return connected && (PQtransactionStatus(m_connection) == PQTRANS_IDLE || command("COMMIT"));
 }
 
 bool PostgresSession::rollbackTransaction()
 {
-	return connected && (PQtransactionStatus(m_connection) == PQTRANS_IDLE || command("ROLLBACK"));
+	if (!connected || (PQtransactionStatus(m_connection) != PQTRANS_IDLE && !command("ROLLBACK")))
+		return false;
+	m_rollbackOnly = false;
+	return true;
 }
 
 PgResult PostgresSession::execute(std::string const &sql, int count, char const * const *values)
@@ -117,7 +143,7 @@ PgResult PostgresSession::execute(std::string const &sql, int count, char const 
 	setLastQueryStatement(sql);
 	// A manual-commit client can commit several successive batches without
 	// calling setAutoCommitMode again. Start each transaction on first use.
-	if (!connected || (!m_autocommit && PQtransactionStatus(m_connection) == PQTRANS_IDLE && !command("BEGIN")))
+	if (!connected || m_rollbackOnly || (!m_autocommit && PQtransactionStatus(m_connection) == PQTRANS_IDLE && !command("BEGIN")))
 		return PgResult(nullptr, PQclear);
 
 	PgResult result(PQexecParams(m_connection, sql.c_str(), count, nullptr, values, nullptr, nullptr, 0), PQclear);

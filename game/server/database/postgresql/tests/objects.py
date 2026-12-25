@@ -8,20 +8,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from generate_objects import definitions
 
 
-def value(field, typ, delta):
+def value(field, typ, index, phase):
     if field == 'object_id':
         return '9007199254740993'
-    if delta:
+    if phase == 'delta':
         return {'x': '6.25', 'account_num_lots': '4', 'house_id': '918273',
                 'posture': '12'}.get(field, 'null')
     if field in ('deleted', 'contained_by'):
         return '0'
     if field == 'station_id':
         return '-2147483648'
-    if field == 'object_name':
-        return "'Étoile,{}' || chr(92)"
-    return {'char': "'Y'", 'varchar': "'abc'", 'integer': '7',
-            'bigint': '8589934592', 'double precision': '1.5'}[typ]
+    # Different data in adjacent columns catches transpositions even for
+    # otherwise identical signatures. Include an encoded NUL in every string.
+    i = index + (101 if phase == 'save' else 1)
+    return {'char': "'Y'" if i % 2 else "'N'",
+            'varchar': "'Étoile,{{}}{}' || chr(92) || chr(983040) || 'end'".format(i),
+            'integer': str(i), 'bigint': str(9007199254740993 + i),
+            'double precision': str(i + 0.125)}[typ]
 
 
 print("""begin;
@@ -29,31 +32,50 @@ select loader_ensure_list();
 insert into pg_temp.object_list values (9007199254740993, 1);
 do $test$ begin""")
 for name, load, table, fields, types in definitions():
-    for op in ('add', 'save'):
-        arrays = ['array[{}]::{}[]'.format(value(f, types[f], op == 'save'), types[f])
-                  for f in fields]
+    expected = {}
+    for phase in ('add', 'delta', 'save'):
+        arrays = []
+        for i, f in enumerate(fields):
+            v = value(f, types[f], i, phase)
+            arrays.append('array[{}]::{}[]'.format(v, types[f]))
+            if v != 'null':
+                expected[f] = '0' if f == 'cache_version' else v
+        if table == 'objects':
+            expected['container_level'] = '1'
+        op = 'add' if phase == 'add' else 'save'
         print('perform persister_{}_{}({}, 1);'.format(op, name, ', '.join(arrays)))
-    print("""if (select count(*) from loader_load_{0}() where object_id = 9007199254740993) <> 1
-    then raise exception 'Failed to load {0}'; end if;""".format(load))
+        checks = ['{} is not distinct from ({})'.format(f, v) for f, v in expected.items()]
+        print("""if (select count(*) from loader_load_{}() where {}) <> 1
+    then raise exception 'Failed {} for {}'; end if;""".format(load, ' and '.join(checks), phase, load))
 
 print("""
-if not exists (select 1 from loader_load_object() where x = 6.25 and y = 1.5 and cache_version = 0
-    and object_name = 'Étoile,{}' || chr(92) and container_level = 1) then
-    raise exception 'Bad base object delta';
-end if;
-if not exists (select 1 from loader_load_player_object() where station_id = -2147483648
-    and account_num_lots = 4 and house_id = 918273 and skill_title = 'abc') then
-    raise exception 'Bad player delta or account join';
-end if;
-if not exists (select 1 from loader_load_creature_object() where posture = 12 and rank = 7) then
-    raise exception 'Bad creature delta';
-end if;
 begin
     perform persister_remove_object(array[9007199254740993], 2);
     raise exception 'Accepted an invalid batch';
 exception when raise_exception then
     if sqlerrm not like 'Inconsistent SWG batch%' then raise; end if;
 end;
+""")
+# One statement may contain two changes to the same object. A single
+# UPDATE ... FROM loses one change, while a plain UPSERT raises 21000.
+for name, load, table, fields, types in definitions():
+    for op in ('add', 'save'):
+        arrays = []
+        for i, f in enumerate(fields):
+            a = b = value(f, types[f], i, 'delta' if op == 'save' else op)
+            if (name, f, op) == ('object', 'x', 'save'):
+                a, b = '7.25', 'null'
+            if (name, f, op) == ('object', 'y', 'save'):
+                a, b = 'null', '-2.5'
+            if (name, f, op) == ('player_obj', 'skill_title', 'save'):
+                a, b = "'first'", "'last'"
+            arrays.append('array[{},{}]::{}[]'.format(a, b, types[f]))
+        print('perform persister_{}_{}({}, 2);'.format(op, name, ', '.join(arrays)))
+print("""
+if not exists (select from loader_load_object() where x = 7.25 and y = -2.5)
+   or not exists (select from loader_load_player_object() where skill_title = 'last') then
+    raise exception 'Repeated object deltas were lost or applied out of order';
+end if;
 """)
 for name, load, table, fields, types in definitions():
     print("perform persister_remove_{}(array[9007199254740993], 1);".format(name))

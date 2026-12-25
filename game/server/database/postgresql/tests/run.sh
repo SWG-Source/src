@@ -56,6 +56,53 @@ expect_rejection 'Unknown station ID scheme' "${query[@]}" -1 -c 'delete from st
 expect_rejection 'overlapping object ID ranges' "${query[@]}" -1 -c 'insert into free_object_ids values (1,10), (6,12)' -f ../check.sql
 [[ $("${query[@]}" -c "select count(*) from cluster_list") == 1 ]]
 bash ../manage.sh check
+# Rehearse the one-time conversion of the previous PostgreSQL text format.
+# A tab in a legacy auction was the name/quantity separator. All other tabs
+# are data, as are literal private-use characters from a customized server.
+"${query[@]}" <<'SQL'
+drop view public.swg_text_format;
+drop function public.swg_escape_text(text);
+insert into market_auctions(item_id,item_name,user_description)
+    values (770099911, 'Ore' || chr(9) || '    42', 'tab' || chr(9) || chr(983040));
+insert into biographies values (770099911, chr(983295) || 'pilot');
+create table operator_notes(note text);
+insert into operator_notes values (chr(983040));
+SQL
+expect_rejection 'Legacy PostgreSQL text format' bash ../manage.sh boot "$templates"
+# Fail at the last step of a real upgrade. Both the replacement routines
+# and the conversion of packed values must roll back with the templates.
+sed -i 's|object/test.iff|object/conflict.iff|' "$templates"
+expect_rejection 'pk_object_templates' bash ../manage.sh update "$templates"
+sed -i 's|object/conflict.iff|object/test.iff|' "$templates"
+[[ $("${query[@]}" -c "select to_regclass('public.swg_text_format') is null and
+                          to_regprocedure('public.swg_escape_text(text)') is null and
+                          item_name = 'Ore' || chr(9) || '    42' from market_auctions where item_id=770099911") == t ]]
+bash ../manage.sh upgrade
+expect_rejection 'Unknown SWG PostgreSQL text format' "${query[@]}" -1 \
+    -c "create or replace view swg_text_format as select 2 as version, chr(983040) as encoded_nul" -f ../check.sql
+"${query[@]}" -c "drop function public.swg_escape_text(text)"
+"${query[@]}" -c "insert into market_auctions(item_id,item_name)
+                  values (770099912, 'literal' || chr(9) || 'tab' || chr(983040) || '   3')"
+bash ../manage.sh upgrade
+"${query[@]}" <<'SQL'
+do $$
+begin
+    if (select item_name from market_auctions where item_id=770099911)
+       is distinct from 'Ore' || chr(983040) || '    42'
+    or (select user_description from market_auctions where item_id=770099911)
+       is distinct from 'tab' || chr(9) || chr(983283) || chr(983216) || chr(983168) || chr(983168)
+    or (select biography from biographies where object_id=770099911)
+       is distinct from chr(983283) || chr(983216) || chr(983171) || chr(983231) || 'pilot'
+    or (select item_name from market_auctions where item_id=770099912)
+       is distinct from 'literal' || chr(9) || 'tab' || chr(983040) || '   3'
+    or (select note from operator_notes) is distinct from chr(983040) then
+        raise exception 'Legacy text upgrade lost, re-escaped or modified unrelated data';
+    end if;
+end $$;
+delete from market_auctions where item_id in (770099911,770099912);
+delete from biographies where object_id=770099911;
+drop table operator_notes;
+SQL
 audit_out=$("${query[@]}" -v ON_ERROR_STOP=1 -f ../../tools/int32_audit/audit_pg.sql 2>&1)
 [[ "$audit_out" == *'RESULT: CLEAN (combined,'* ]] || { echo "$audit_out" >&2; exit 1; }
 expect_rejection 'Integer audit failed' bash -c '
@@ -65,10 +112,11 @@ expect_rejection 'Integer audit failed' bash -c '
 python3 objects.py | "${query[@]}"
 "${query[@]}" -f roundtrip.sql
 "${query[@]}" -f queries.sql
+"${query[@]}" -f operations.sql
 "${query[@]}" -f maintenance.sql
 python3 concurrency.py
 if command -v g++ >/dev/null 2>&1; then
-    python3 run_cpp_tests.py
+    python3 run_cpp_tests.py --contracts
 fi
 before=$("${query[@]}" -c "select max(start_id) from free_object_ids")
 # Rehearse an upgrade with existing account IDs and non-default limits.

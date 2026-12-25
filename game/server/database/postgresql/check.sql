@@ -5,6 +5,11 @@ begin
     ) then
         raise exception 'Expected the SWG version 272 PostgreSQL schema';
     end if;
+    if to_regclass('public.swg_text_format') is not null then
+        if (select version = 1 and ascii(encoded_nul) = 983040 from public.swg_text_format) is not true then
+            raise exception 'Unknown SWG PostgreSQL text format. Check the server revision';
+        end if;
+    end if;
     if not exists (select 1 from public.station_id_scheme where id = 1 and scheme in ('gcc32', 'gcc64')) then
         raise exception 'Unknown station ID scheme. Resolve the original scheme before starting LoginServer';
     end if;

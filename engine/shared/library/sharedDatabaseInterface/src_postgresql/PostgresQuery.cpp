@@ -4,6 +4,7 @@
 #include "PostgresSession.h"
 #include "PostgresStatement.h"
 #include "PgValue.h"
+#include "PgText.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -23,7 +24,7 @@ namespace
 	// queries can be executed repeatedly with new values in the same buffers.
 	struct Field
 	{
-		enum Kind { Signed, Unsigned, Real, Boolean, String, UnicodeString, Array };
+		enum Kind { Signed, Unsigned, Signed64, Real, Boolean, String, UnicodeString, Array };
 		Bindable *value;
 		Kind kind;
 
@@ -31,9 +32,17 @@ namespace
 		{
 			switch (kind)
 			{
+				case Signed64: out = std::to_string(static_cast<BindableInt64 *>(value)->getValue()); break;
 				case Signed: out = std::to_string(static_cast<BindableInt32 *>(value)->getValue()); break;
 				case Unsigned: out = std::to_string(static_cast<BindableUint32 *>(value)->getDatabaseValue()); break;
-				case Real: out = postgresDouble(static_cast<BindableDouble *>(value)->getValue()); break;
+				case Real:
+				{
+					double const n = static_cast<BindableDouble *>(value)->getValue();
+					if (!std::isfinite(n))
+						return false;
+					out = postgresDouble(n);
+					break;
+				}
 				case Boolean: out = static_cast<BindableBool *>(value)->getValueASCII(); break;
 				case Array: out = static_cast<BindableVarray *>(value)->postgresArray(); break;
 				case String:
@@ -41,8 +50,8 @@ namespace
 				{
 					void *buffer = kind == String ? static_cast<BindableStringBase *>(value)->getBuffer()
 					                              : static_cast<BindableUnicodeBase *>(value)->getBuffer();
-					out.assign(static_cast<char const *>(buffer), *value->getIndicator());
-					return out.find('\0') == std::string::npos;
+					out = PgText::encode({static_cast<char const *>(buffer), static_cast<size_t>(*value->getIndicator())});
+					break;
 				}
 			}
 			return true;
@@ -64,10 +73,20 @@ namespace
 			{
 				case Signed:
 				case Unsigned:
+				case Signed64:
 				{
-					// Both column types use signed int32 on disk (schema 272).
 					long long const n = std::strtoll(text, &end, 10);
-					if (errno || end == text || *end || n < INT32_MIN || n > INT32_MAX)
+					if (errno || end == text || *end)
+						return false;
+					// NetworkId and BindableInt64 use string buffers for OCI.
+					// Reject an invalid decimal before the caller parses it.
+					if (kind == Signed64)
+					{
+						static_cast<BindableInt64 *>(target)->setValue(n);
+						break;
+					}
+					// Both 32-bit types use signed int32 on disk (schema 272).
+					if (n < INT32_MIN || n > INT32_MAX)
 						return false;
 					if (kind == Signed)
 						static_cast<BindableInt32 *>(target)->setValue(static_cast<int32_t>(n));
@@ -84,10 +103,18 @@ namespace
 					break;
 				}
 				case Boolean:
-					if (length != 1 || !std::strchr("YNtf01", *text))
+				{
+					// OCI binds CHAR(1) as one byte. Only 'Y' means true,
+					// including for legacy blank and numeric flag values.
+					constexpr Oid bpchar = 1042;
+					bool const legacy = PQftype(result, col) == bpchar;
+					bool const escapedByte = legacy && length == 4 &&
+						PgText::reserved(reinterpret_cast<unsigned char const *>(text));
+					if ((!escapedByte && length != 1) || (!legacy && !std::strchr("YNtf01", *text)))
 						return false;
-					static_cast<BindableBool *>(target)->setValue(*text == 'Y' || *text == 't' || *text == '1');
+					static_cast<BindableBool *>(target)->setValue(*text == 'Y' || (!legacy && (*text == 't' || *text == '1')));
 					break;
+				}
 				case String:
 				case UnicodeString:
 				{
@@ -105,10 +132,22 @@ namespace
 						buffer = s->getBuffer();
 						capacity = s->getS();
 					}
-					if (length > capacity)
+					// Even a fully escaped result needs at most four bytes per
+					// stored byte. The buffer limit applies after unescaping.
+					if (length > 4 * capacity)
 						return false;
-					std::memcpy(buffer, text, length + 1);
-					*target->getIndicator() = length;
+					std::string_view bytes(text, static_cast<size_t>(length));
+					std::string decoded;
+					if (bytes.find("\xf3\xb0") != std::string_view::npos)
+					{
+						decoded = PgText::decode(bytes);
+						bytes = decoded;
+					}
+					if (bytes.size() > static_cast<size_t>(capacity))
+						return false;
+					std::memcpy(buffer, bytes.data(), bytes.size());
+					static_cast<char *>(buffer)[bytes.size()] = '\0';
+					*target->getIndicator() = static_cast<int>(bytes.size());
 					break;
 				}
 				case Array: return false;
@@ -152,13 +191,13 @@ namespace
 		bool bindCol(BindableUint32 &v) override { return column(v, Field::Unsigned); }
 		bool bindCol(BindableDouble &v) override { return column(v, Field::Real); }
 		bool bindCol(BindableBool &v) override { return column(v, Field::Boolean); }
-		bool bindCol(BindableStringBase &v) override { return column(v, Field::String); }
+		bool bindCol(BindableStringBase &v) override { return column(v, dynamic_cast<BindableInt64 *>(&v) ? Field::Signed64 : Field::String); }
 		bool bindCol(BindableUnicodeBase &v) override { return column(v, Field::UnicodeString); }
 		bool bindParameter(BindableInt32 &v) override { return parameter(v, Field::Signed); }
 		bool bindParameter(BindableUint32 &v) override { return parameter(v, Field::Unsigned); }
 		bool bindParameter(BindableDouble &v) override { return parameter(v, Field::Real); }
 		bool bindParameter(BindableBool &v) override { return parameter(v, Field::Boolean); }
-		bool bindParameter(BindableStringBase &v) override { return parameter(v, Field::String); }
+		bool bindParameter(BindableStringBase &v) override { return parameter(v, dynamic_cast<BindableInt64 *>(&v) ? Field::Signed64 : Field::String); }
 		bool bindParameter(BindableUnicodeBase &v) override { return parameter(v, Field::UnicodeString); }
 		bool bindParameter(BindableVarray &v) override { return parameter(v, Field::Array); }
 		std::string outputDataValues() const override { return "PostgreSQL parameters omitted"; }
@@ -188,7 +227,7 @@ namespace
 		m_query->getSQL(source);
 		bool const cursor = m_query->getMode() == Query::MODE_PLSQL_REFCURSOR;
 		if (!m_query->bindParameters() || ((cursor || m_query->getMode() == Query::MODE_SQL) && !m_query->bindColumns()))
-			return false;
+			return m_session->error("invalid SWG parameter or column bindings");
 		if (m_batch == 0 || m_batch > INT_MAX || (m_batch > 1 && !m_stride))
 			return m_session->error("invalid row batch size");
 		if (!m_statement.prepare(source, m_params.size(), cursor))
@@ -220,7 +259,7 @@ namespace
 			else if (param.value->isNull() || !*param.value->getIndicator())
 				continue;
 			if (!param.encode(storage[i]))
-				return m_session->error("invalid text parameter");
+				return m_session->error("invalid PostgreSQL parameter");
 			values[i] = storage[i].c_str();
 		}
 		m_result = m_session->execute(m_statement.sql, static_cast<int>(values.size()), values.data());

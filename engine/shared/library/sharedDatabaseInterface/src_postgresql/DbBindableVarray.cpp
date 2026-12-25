@@ -1,7 +1,9 @@
 #include "sharedDatabaseInterface/FirstSharedDatabaseInterface.h"
 #include "sharedDatabaseInterface/DbBindableVarray.h"
+#include "sharedDatabaseInterface/DbBindableUnicode.h"
 #include "sharedFoundation/NetworkId.h"
 #include "PgValue.h"
+#include "PgText.h"
 
 #include <cmath>
 
@@ -32,8 +34,6 @@ void BindableVarray::free()
 // it as text. Empty strings represent SQL NULL in the existing SWG protocol.
 bool BindableVarray::append(bool isNull, std::string const &value)
 {
-	if (!isNull && value.find('\0') != std::string::npos)
-		return false;
 	if (m_size++)
 		m_values += ',';
 	if (isNull || value.empty())
@@ -72,13 +72,11 @@ bool BindableVarrayString::create(Session *session, std::string const &name, std
 
 bool BindableVarrayString::push_back(bool null, std::string const &value)
 {
-	return (null || value.size() <= m_maxLength) && append(null, value);
+	return null ? append(true, {}) : value.size() <= m_maxLength && append(false, PgText::encode(value));
 }
 bool BindableVarrayString::push_back(bool null, Unicode::String const &value)
 {
-	std::string text;
-	Unicode::wideToUTF8(value, text);
-	return push_back(null, text);
+	return null ? append(true, {}) : push_back(false, BindableUnicodeBase::toDatabase(value));
 }
 bool BindableVarrayString::push_back(bool null, bool value) { return append(null, value ? "Y" : "N"); }
 bool BindableVarrayString::push_back(bool null, NetworkId const &value) { return append(null, value.getValueString()); }

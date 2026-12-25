@@ -11,6 +11,7 @@
 // ======================================================================
 
 #include "sharedDatabaseInterface/DbBindableBase.h"
+#include <cstring>
 
 #include "UnicodeUtils.h"
 
@@ -179,6 +180,7 @@ namespace DB
 
 	  private:
 
+		void setBytes(const char *data, size_t length);
 		char   m_value[S+1]; // column of size S, plus one byte for a trailing nullptr
 	};
 
@@ -209,18 +211,21 @@ namespace DB
 	BindableString<S>::BindableString(const BindableString<S> &rhs)
 	: BindableStringBase(m_value, S, rhs)
 	{
-		strncpy(m_value,rhs.m_value,S+1);
+		std::memcpy(m_value, rhs.m_value, S + 1);
 	}
  
 	template<int S>
 	char *BindableString<S>::getValue(char *buffer, size_t bufsize) const
 	{
-		if (isNull())
-		{
-			return strncpy(buffer,"\0",1); // in the database, a zero-length string and a nullptr aren't really
-			// the same thing, but this is the closest we can do here.
-		}
-		return strncpy(buffer,m_value,(bufsize>(S+1))?(S+1):bufsize);
+		if (!bufsize)
+			return buffer;
+		size_t const length = isNull() ? 0 : static_cast<size_t>(indicator);
+		size_t const copied = length < bufsize ? length : bufsize;
+		if (copied)
+			std::memcpy(buffer, m_value, copied);
+		if (copied < bufsize)
+			buffer[copied] = '\0';
+		return buffer;
 	}
 
 	template<int S>
@@ -234,7 +239,7 @@ namespace DB
 		{
 		//-- Justin Randall [4/11/2001 5:56:56 PM] --
 			// @todo : value is currently a char, should be an short or Unicode::String::value_type or wchar_t
-			return Unicode::String(Unicode::narrowToWide(m_value));
+			return Unicode::narrowToWide(getValueASCII());
 		}
 	}
 
@@ -247,7 +252,7 @@ namespace DB
 		}
 		else
 		{
-			return std::string(m_value);
+			return std::string(m_value, static_cast<size_t>(indicator));
 		}
 	}
 
@@ -260,51 +265,28 @@ namespace DB
 			return;
 		}
 
-		size_t bufsize = strlen(buffer);
-
-		if (bufsize >= S) {
-			WARNING(true, ("Attmpted to insert %s which is too long. Truncating.", buffer));
-			indicator = S;
-		} else {
-			indicator = static_cast<int>(bufsize); // bufsize < S, so it fits the int
-		}
-
-		memcpy(m_value, buffer, indicator);
-                m_value[indicator] = '\0';
+		setBytes(buffer, std::strlen(buffer));
 	}
 
 	template<int S>
 	void BindableString<S>::setValue(const Unicode::String &buffer)
 	{
-                size_t bufsize = buffer.size();
-
-                if (bufsize >= S) {
-                        WARNING(true, ("Attmpted to insert %s which is too long. Truncating.", Unicode::wideToNarrow(buffer).c_str()));
-                        indicator = S;
-			memcpy(m_value, Unicode::wideToNarrow(buffer).c_str(), indicator-1);
-                } else {
-                        indicator = static_cast<int>(bufsize); // bufsize < S, so it fits the int
-                }
-
-        	memcpy(m_value, Unicode::wideToNarrow(buffer).c_str(), indicator);
-		m_value[indicator] = '\0';
+		setValue(Unicode::wideToNarrow(buffer));
 	}
 
 	template<int S>
 	void BindableString<S>::setValue(const std::string &buffer)
 	{
-                size_t bufsize = buffer.size();
+		setBytes(buffer.data(), buffer.size());
+	}
 
-                if (bufsize >= S) {
-                        WARNING(true, ("Attmpted to insert %s which is too long. Truncating.", buffer.c_str()));
-                        indicator = S;
-                } else {
-                        indicator = static_cast<int>(bufsize); // bufsize < S, so it fits the int
-			memcpy(m_value, buffer.c_str(), indicator);
-                }
-
-		memcpy(m_value, buffer.c_str(), indicator);
-                m_value[indicator] = '\0';
+	template<int S>
+	void BindableString<S>::setBytes(const char *data, size_t length)
+	{
+		WARNING(length > S, ("Truncating database value of %zu bytes to %d.", length, S));
+		indicator = length > S ? S : static_cast<int>(length);
+		std::memcpy(m_value, data, indicator);
+		m_value[indicator] = '\0';
 	}
 
 	template<int S>
@@ -317,7 +299,7 @@ namespace DB
 	template<int S>
 	BindableString<S> &BindableString<S>::operator=(const std::string &buffer)
 	{
-		setValue(buffer.c_str());
+		setValue(buffer);
 		return *this;
 	}
 
@@ -327,7 +309,7 @@ namespace DB
 		if (isNull()) return 0;
 
 		char *target=new char[indicator+1];
-		strncpy(target,m_value,indicator+1);
+		std::memcpy(target, m_value, indicator + 1);
 		return target;
 	}
 

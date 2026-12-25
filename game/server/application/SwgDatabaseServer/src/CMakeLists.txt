@@ -71,7 +71,6 @@ set(SHARED_SOURCES
     shared/core/ObjvarNameManager.h
     shared/core/CommoditiesSnapshot.cpp
     shared/core/CommoditiesSnapshot.h
-    shared/core/PostgresAuctionName.h
     shared/core/SwgDatabaseServer.cpp
     shared/core/SwgDatabaseServer.h
     shared/core/SwgLoader.cpp

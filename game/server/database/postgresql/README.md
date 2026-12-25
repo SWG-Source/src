@@ -79,7 +79,22 @@ bash manage.sh update ../../../../../build/templates.sql
 
 The importer creates the baseline in an empty PostgreSQL database, rejects pre-update-273 `resource_types.depleted_timestamp` values in `2147483648..4294967295` (see `SWG-Source/src#53`), copies named columns in foreign-key order from a read-only Oracle transaction, checks counts, restores the five sequence watermarks, and executes `../tools/int32_audit/audit_pg.sql` against the uncommitted target so narrow-column overflows (`rank`, `posture`, `color`, `port`, etc.) fail before commit. Passing `--verify` additionally compares order-independent, multiplicity-sensitive SHA-256 multiset digests of every copied table's values between Oracle and PostgreSQL (treating empty strings as NULL to match Oracle) and verifies every restored sequence watermark. It preserves the source `station_id_scheme`, signed CRCs, world clock and free ID ranges. It checks these ranges against existing object and message IDs. An unlabelled database must first be resolved using the [station ID tool](../tools/station_id_scheme/README.md), and a `gcc64` database can optionally be converted to `gcc32` with `stationIdScheme rekey` before or after import. Added columns or missing baseline tables stop the import. Additional Oracle tables are reported and skipped. Separate login, gold and per-cluster Oracle schemas, custom PL/SQL and external tools require their own conversion.
 
-For `market_auctions.item_name`, SWG separates the display name from quantity or resource details with a NUL character. PostgreSQL text cannot store NUL, so the importer and server store this separator as a tab. `--verify` applies the same conversion to Oracle names before comparing them with the stored values. When loading listings, the server treats every tab in this field as a separator and converts it back to NUL. Leave the Oracle names intact and rebuild `SwgDatabaseServer` with `ant compile_src` before starting the imported world.
+## Packed strings and existing PostgreSQL worlds
+
+SWG puts NUL bytes inside strings. For example, `market_auctions.item_name` can contain a display name, a NUL, resource details and a quantity. The same byte can occur in other fields. **Leave these values intact in Oracle.** The importer, scalar binds, arrays and result readers use one reversible representation in PostgreSQL. `--verify` compares the original Oracle values with decoded PostgreSQL values. A tab and a NUL compare differently. During the copy, the log lists each affected field with counts of packed rows, NUL bytes, non-UTF-8 bytes and literal markers. These counts identify fields to check without printing player values.
+
+PostgreSQL text format 1 reserves U+F0000 through U+F00FF. Each marker represents one byte, with U+F0000 representing NUL. Ordinary UTF-8, including tabs and line breaks, stays literal. Invalid UTF-8 bytes in narrow strings are escaped individually. A literal character in the reserved range is stored as four escaped UTF-8 bytes. Limits apply to the decoded bytes. SQL NULL and empty input follow the Oracle convention. See the [driver review](docs/driver-review.md) for the tested cases and limitations.
+
+For third-party SQL writers, `public.swg_escape_text(value)` escapes a **literal** PostgreSQL string once. Use `encoded_nul` to assemble a packed field. Never escape an already encoded column again. For example, this read-only query produces a packed value.
+
+```sql
+select swg_escape_text('Minerai étoilé') || encoded_nul || swg_escape_text(' (iron)     42')
+from public.swg_text_format where version = 1;
+```
+
+**Upgrading a PostgreSQL world from the earlier branch** requires a saved shutdown and a verified backup. Run `ant update_swg` using the matching parent and source release before `ant start`. Docker users should follow the [container update instructions](../../../../../docker/POSTGRESQL.md#back-up-restore-and-update). Startup refuses an unconverted world. The update converts tabs to separators only in legacy `market_auctions.item_name` and protects existing literal markers in game text. It records the format in `public.swg_text_format` in the same transaction. Repeating the update preserves newly written tabs. The old format conflated literal tabs with separators in that one field. Only a copy of the original Oracle values can resolve that ambiguity.
+
+Keep the format view in backups. Never drop it to retry an update, start an old binary against the converted database or restore only the game tables. To roll back, restore the pre-update database, matching binaries, configuration and chat together.
 
 ## Integration tests
 
@@ -95,7 +110,7 @@ export SWG_PG_TEST_BUILD="$PWD/build"
 bash src/game/server/database/postgresql/tests/run.sh
 ```
 
-Omit `SWG_PG_TEST_BUILD` for SQL-only tests. With a configured PostgreSQL CMake tree the suite also builds and runs the three native database tests. It covers all 25 generated object types, character and market operations, concurrent ID allocation, cleanup, invalid startup state and repeated initialization.
+Omit `SWG_PG_TEST_BUILD` to skip the native server binaries. With g++ and libpq headers, `run.sh` also extracts the server SQL and checks translated parameters and result projections against the installed routines. With a configured PostgreSQL CMake tree the suite also builds and runs the three native database tests. It covers all 25 generated object types, character and market operations, concurrent ID allocation, cleanup, invalid startup state and repeated initialization.
 
 For an end-to-end check, start an isolated two-planet cluster with Corellia and Tatooine, create a character, enter the world, send mail, log out and shut down normally. Record the account ID, character ID and inventory before restarting. Check that the same account can re-enter with those IDs and the same items. Verify the original mail and compare `safeLogout` and the `chatSpam` variables after a saved shutdown. Repeat with a save imported from an isolated Oracle instance. See [live persistence checks and SWG Test Studio notes](docs/live-persistence-and-test-studio.md) and `tests/capture_character_state.sql` for deterministic before/after SQL diffs and PostgreSQL fixture-reset patterns.
 
