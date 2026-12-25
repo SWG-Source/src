@@ -26,7 +26,6 @@ addr4(new struct sockaddr_in),
 hostAddress(newHostAddress)
 {
 	struct hostent * h;
-	unsigned long    u;
 
 	memset(addr4, 0, sizeof(struct sockaddr_in));
 	addr4->sin_port = htons(newHostPort);
@@ -34,10 +33,10 @@ hostAddress(newHostAddress)
 	// was an address supplied?
 	if(hostAddress.size() > 0)
 	{
-		// Is the first byte a number? (IP names begin with an alpha)
-		if(!isdigit(hostAddress[0]))
+		// Hostnames (including VM and container names) may start with a
+		// digit. Only skip name resolution for a complete IPv4 literal.
+		if (inet_pton(AF_INET, hostAddress.c_str(), &addr4->sin_addr) != 1)
 		{
-			// The first byte is a letter, resolve it
 			if( (h = gethostbyname(hostAddress.c_str())) != 0)
 			{
 				memcpy(&addr4->sin_addr, h->h_addr_list[0], sizeof(addr4->sin_addr));
@@ -65,12 +64,6 @@ hostAddress(newHostAddress)
 			unsigned char * a = (unsigned char *)&addr4->sin_addr;
 			snprintf(addrbuf, sizeof(addrbuf), "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
 			hostAddress = addrbuf;
-		}
-		else
-		{
-			// A dotted decimal ip number string was supplied. Convert for sin_addr
-			u = inet_addr(hostAddress.c_str());
-			memcpy(&addr4->sin_addr, &u, sizeof(addr4->sin_addr));
 		}
 	}
 	else
