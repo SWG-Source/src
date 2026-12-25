@@ -174,15 +174,21 @@ psql -X -w -q -v ON_ERROR_STOP=1 -d swg_capture_test -c "
     insert into player_objects (object_id, station_id) values (1002, -1890265955);
     insert into waypoints (object_id, waypoint_id, location_x, location_y, location_z, location_scene, name, color, active)
         values (1001, 1003, 1, 2, 3, 0, 'Base', 1, 'Y');
-    insert into object_variable_names (id, name) values (1, 'test.flag');
-    insert into object_variables (object_id, name_id, type, value, detached) values (1001, 1, 2, 'ok', 0);
+    insert into object_variable_names (id, name) values (1, 'test.flag'), (2, '_zone');
+    insert into object_variables (object_id, name_id, type, value, detached)
+        values (1001, 1, 2, 'ok', 0), (1001, 2, 2, 'start', 0);
 "
 out=$(psql -X -w -qAt -v ON_ERROR_STOP=1 -v character_id=1001 -d swg_capture_test \
     -f game/server/database/postgresql/tests/capture_character_state.sql)
 for tag in 'PLAYER|' 'OBJECT|' 'RELATED|' 'PLAYEROBJECT|' 'WAYPOINT|' 'OBJVAR|'; do
     grep -q "^${tag}" <<< "$out" || { echo "Missing ${tag} section" >&2; exit 1; }
 done
-echo "OK: capture_character_state.sql emitted all 6 sections"
+expected=$'OBJVAR|1001|_zone|2|start\nOBJVAR|1001|test.flag|2|ok'
+if [[ $(grep '^OBJVAR|' <<< "$out") != "$expected" ]]; then
+    echo "Unexpected variable values or sort order in the character snapshot" >&2
+    exit 1
+fi
+echo "OK: capture_character_state.sql emitted all 6 sections with stable variable ordering"
 dropdb swg_capture_test
 
 echo "=== ALL 7 LOCAL CI SUITES PASSED ==="

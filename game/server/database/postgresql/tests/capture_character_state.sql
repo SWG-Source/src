@@ -58,4 +58,6 @@ select 'OBJVAR|' || v.object_id || '|' || coalesce(v.name, '')
 from object_variables_view v
 where v.object_id = :character_id
    or v.object_id in (select object_id from objects where contained_by = :character_id or load_with = :character_id)
-order by v.object_id, v.name, v.type, v.value;
+-- The VM uses C and Docker may use a language-specific collation.
+-- Use the same byte order for e.g. "_notskill" in both snapshots.
+order by v.object_id, v.name collate "C", v.type, v.value collate "C";
