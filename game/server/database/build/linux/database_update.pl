@@ -5,6 +5,7 @@
   
 use strict;
 use Getopt::Long;
+use IPC::Open2;
   
 &main;
   
@@ -126,7 +127,7 @@ exit 0;
   
 sub doDrop
 {
-    system (&sqlplus." @../../queries/drop_all_objects.sql");
+    runSqlFile("../../queries/drop_all_objects.sql");
 }
   
 sub doCreate
@@ -168,77 +169,58 @@ sub doCreate
     doDataSetupInDirectory("../../sp_character_data/");    
 }
   
+# The setup and delta paths must propagate both SQL*Plus and database
+# failures to Ant. Send credentials on stdin, never through a shell or a
+# shared /tmp file. SQL files run in a separate session as before.
+sub runSqlFile
+{
+    my ($filename) = @_;
+    die "Missing SQL file $filename\n" unless -s $filename;
+    my $user = $::opt_username || $ENV{USER};
+    my $password = length($::opt_password) ? $::opt_password :
+        (length($ENV{DB_PASSWORD}) ? $ENV{DB_PASSWORD} : "changeme");
+    my $service = $::opt_service || "swodb";
+    die "Cannot run on buildcluster unless you use --buildcluster\n"
+        if lc($user) eq "buildcluster" && !$::opt_buildcluster;
+    die "Invalid SQL*Plus connection parameters\n"
+        if $user =~ /[\r\n]/ || $service =~ /[\r\n]/ || $password =~ /["\r\n]/;
+    my $pid = open2(my $reader, my $writer, "sqlplus", "-s", "-L", "/nolog");
+    print $writer "whenever oserror exit failure rollback\nwhenever sqlerror exit failure rollback\n";
+    print $writer "set define off heading off feedback off pagesize 0\n";
+    print $writer "connect $user/\"$password\"\@$service\n";
+    print $writer "set define on\n\@$filename\nexit success commit\n";
+    close $writer;
+    my $out = do { local $/; <$reader> };
+    close $reader;
+    waitpid($pid, 0);
+    my $status = $?;
+    if ($status || $out =~ /^(ORA|SP2|TNS)-\d+/m) {
+        print STDERR $out unless $out =~ /connect /i;
+        die "SQL failed in $filename (status $status)\n";
+    }
+    return $out;
+}
+
 sub doDataSetupInDirectory
 {
-    my($directory)=@_;
-  
-    open (CREATELIST,"ls ".$directory."*.sql|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
+    my ($directory) = @_;
+    for my $file (sort glob("$directory*.sql")) {
+        print "$file\n";
+        runSqlFile($file);
     }
-    close (CREATELIST);
-  
 }
-  
+
 sub doCreatesInDirectory
 {
-    my($directory)=@_;
-  
-    open (CREATELIST,"ls ".$directory."*.type|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
+    my ($directory) = @_;
+    for my $suffix (qw(type tab view seq fkey)) {
+        for my $file (sort glob("$directory*.$suffix")) {
+            print "$file\n";
+            runSqlFile($file);
+        }
     }
-    close (CREATELIST);
-  
-    open (CREATELIST,"ls ".$directory."*.tab|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
-    }
-    close (CREATELIST);
-  
-    open (CREATELIST,"ls ".$directory."*.view|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
-    }
-    close (CREATELIST);
-  
-    open (CREATELIST,"ls ".$directory."*.seq|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
-    }
-    close (CREATELIST);
-  
-    open (CREATELIST,"ls ".$directory."*.fkey|");
-    while (<CREATELIST>)
-    {
-    print $_;
-    chop;
-    system (&sqlplus." < $_ > /tmp/database_update.tmp");
-    &checkError("/tmp/database_update.tmp");
-    }
-    close (CREATELIST);
 }
-  
+
 # Return the sqlplus command string
 sub sqlplus
 {
@@ -358,70 +340,23 @@ sub sqlplusForDBA
   
 sub doDeltaUpdates
 {
-    my($fromversion,$toversion,$noversioncheck)=@_;
-    my($updated,$results,$error,$newversion,$version,$invalidlogin,$user,$sqlcommand);
-    $updated=0;
-    if ($fromversion)
-    {
-    $version=$fromversion;
-    }
-    else
-    {
-    $version=&getVersionNumber;
-    }
-  
-    while ((($toversion ne "") && ($version < $toversion)) ||
-       (($toversion eq "") && (-e "../../updates/".($version+1).".sql")))
-    {
-    $updated = 1;
-    print "Updating database to version ".($version+1)."\n";
-    $results="";
-    open (INFILE,&sqlplus." < ../../updates/".($version+1).".sql|");
-    $error=0;
-    $invalidlogin=0;
-    while ($_=<INFILE>)
-    {
-        $results.=$_;
-        $error=1 if (/ERROR/);
-        $invalidlogin=1 if (/invalid username\/password; logon denied/);
-    }
-    close (INFILE);
-      
-    if ($error==1)
-    {
-        print $results."\n";
-        if ($invalidlogin = 1)
-        {
-        $sqlcommand=&sqlplus;
-        $user=$1 if ($sqlcommand =~ /sqlplus (\w+)\//);
-        #system("echo need to create login $user | /bin/mail -s 'create login $user' aus-db\@soe.sony.com");
+    my ($fromversion, $toversion, $noversioncheck) = @_;
+    my $version = $fromversion || getVersionNumber();
+    my $updated = 0;
+    while (length($toversion) ? $version < $toversion : -e "../../updates/".($version+1).".sql") {
+        my $next = $version + 1;
+        print "Updating database to version $next\n";
+        runSqlFile("../../updates/$next.sql");
+        if (!$noversioncheck && getVersionNumber() != $next) {
+            die "Database did not advance to version $next. Review the update before retrying.\n";
         }
-        open (OUTFILE,"|".&sqlplus." > /dev/null");
-        print OUTFILE "update version_number set version_number=$version;\n";
-        print OUTFILE "exit;\n";
-        close (OUTFILE);
-        die "Could not update database from version $version to version ".($version+1)."\n";
+        $version = $next;
+        $updated = 1;
     }
-      
-    if (!$noversioncheck)
-    {
-        $newversion=&getVersionNumber();
-        if ($newversion != $version+1)
-        {
-        die "The database reports version number $newversion, but we were expecting version number ".($version+1).".\nThe database may be corrupt, or the update script may be incorrect.\n";
-        }
-        $version=$newversion;
-    }
-    }
-	
-	if($updated == 0)
-	{
-		print "The database is already up to date at version number ".($version)."\n";
-	}
-  
+    print "The database is already up to date at version number $version\n" unless $updated;
     return $updated;
 }
-  
+
 sub updatePackages
 {
     #reload all the packages
@@ -434,65 +369,22 @@ sub updatePackages
   
 sub updatePackagesInDirectory
 {
-    my($directory)=@_;
-    my ($user,$db,$time);
-    $time = time();
-    $user=$::opt_username;
-    $db=$::opt_service;
-    $user=$ENV{"USER"} if ($user eq "");
-    $db="swodb" if ($db eq "");
-  
-    #headers
-    open (PACKAGELIST,"ls ".$directory."*.plsqlh|");
-    while ($_=<PACKAGELIST>)
-    {
-    chop;
-    print "$_\n";
-    open (TASK,"|".&sqlplus." > /tmp/$user.packages.$time.tmp");
-    print TASK "\@".$_."\n";
-    print TASK "exit\n";
-    close (TASK);
-    &checkError ("/tmp/$user.packages.$time.tmp",1);
-    }   
-    close(PACKAGELIST);
-  
-    #package bodies
-    open (PACKAGELIST,"ls ".$directory."*.plsql|");
-    while ($_=<PACKAGELIST>)
-    {
-    chop;
-    print "$_\n";
-    open (TASK,"|".&sqlplus." > /tmp/$user.packages.$time.tmp");
-    print TASK "\@".$_."\n";
-    print TASK "exit\n";
-    close (TASK);
-    &checkError ("/tmp/$user.packages.$time.tmp",1);
+    my ($directory) = @_;
+    for my $suffix (qw(plsqlh plsql)) {
+        for my $file (sort glob("$directory*.$suffix")) {
+            print "$file\n";
+            runSqlFile($file);
+        }
     }
-    close(PACKAGELIST);
 }
-  
+
 sub getVersionNumber
 {
-    my ($version);
-    $version = -1;
-    open (INFILE,&sqlplus." < getversion.sql|");
-  
-    while ($_=<INFILE>)
-    {
-    if (/VERSION_NUMBER/)
-    {
-        die unless ($_=<INFILE>);
-        die unless ($_=<INFILE>);
-        chop;
-        $version = $_ + 0;
-    }
-    }
-    close (INFILE);
-  
-    die "Could not determine current version number.\n" if ($version == -1);
-    return $version;
+    my $result = runSqlFile("getversion.sql");
+    die "Could not determine current version number\n" unless $result =~ /^\s*(\d+)\s*$/;
+    return $1;
 }
-  
+
 sub checkError
 {
     my ($filename,$dontdie)=@_;
