@@ -27,7 +27,7 @@ set_property(CACHE SWG_DATABASE PROPERTY STRINGS ORACLE POSTGRESQL)
 string(TOUPPER "${SWG_DATABASE}" SWG_DATABASE)
 if(SWG_DATABASE STREQUAL "POSTGRESQL")
     # Older FindPostgreSQL modules also require the server headers. We only use libpq.
-    find_path(LIBPQ_INCLUDE_DIR libpq-fe.h PATH_SUFFIXES postgresql)
+    find_path(LIBPQ_INCLUDE_DIR libpq-fe.h PATH_SUFFIXES postgresql pgsql)
     find_library(LIBPQ_LIBRARY pq)
     if(NOT LIBPQ_INCLUDE_DIR OR NOT LIBPQ_LIBRARY)
         message(FATAL_ERROR "PostgreSQL requires the libpq client development headers and library")

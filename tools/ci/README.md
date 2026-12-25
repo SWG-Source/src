@@ -37,10 +37,10 @@ It exercises parser contracts, not every parsing caller or service integration.
 ## Legacy build
 
 The existing legacy image (amd64 despite the `i386` repository name) receives that exact checkout as a read-only source
-mount at the path expected by `build.xml`. `ant clean build_src` discards the
-image's build directory before compiling, preventing stale objects from being
-used. Checkout and artifact actions run on the modern host rather than inside
-an legacy Node environment. The image is pinned by digest and its digest/architecture are recorded on every
+mount. The job sets `-Dbuild=/home/swg/swg-main/build` so the compiler can write
+outside that mount. A standalone local build defaults to `src/build/` to keep
+its CMake cache separate from the parent installer. The CI job cleans its
+build directory first. Checkout and artifact actions run on the modern host. The image is pinned by digest and its digest/architecture are recorded on every
 run. Ant explicitly requests a 32-bit target build. The image already contains
 Oracle headers in `/usr/include/oracle/18.3/client`, outside its `ORACLE_HOME`;
 the job adds that existing path to `CMAKE_INCLUDE_PATH`. No SDK is downloaded.

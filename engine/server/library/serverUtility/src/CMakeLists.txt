@@ -69,6 +69,7 @@ add_library(serverUtility STATIC
 )
 
 target_link_libraries(serverUtility
+	webAPI
 	sharedMessageDispatch
 	sharedNetworkMessages
 	serverNetworkMessages

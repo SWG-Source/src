@@ -1,24 +1,32 @@
-<project name="SWGBuildSRC" default="echoprops" basedir="/home/swg/swg-main" xmlns:if="ant:if" xmlns:unless="ant:unless">
+<project name="SWGBuildSRC" default="echoprops" basedir="." xmlns:if="ant:if" xmlns:unless="ant:unless">
 	<description>
 		This build file will build all aspects of the SWG Source Code.  Created by Cekis (cekisswg@gmail.com).
 	</description>
-	<!-- Get our host info -->
-	<hostinfo/>
 
 	<!-- Property File -->
-	<property file="src/local.properties" />
-	<property file="src/build.properties" />
+	<property file="local.properties" />
+	<property file="build.properties" />
+	<condition property="bits" value="64" else="32">
+		<equals arg1="${db_backend}" arg2="POSTGRESQL" casesensitive="false"/>
+	</condition>
+	<fail message="Select a 64-bit PostgreSQL build or a 32/64-bit Oracle build">
+		<condition><not><or>
+			<equals arg1="${bits}" arg2="64"/>
+			<and>
+				<equals arg1="${db_backend}" arg2="ORACLE" casesensitive="false"/>
+				<equals arg1="${bits}" arg2="32"/>
+			</and>
+		</or></not></condition>
+	</fail>
 
 	<!-- Global Properties -->
 	<property name="build" location="${basedir}/build"/>
 
 	<!-- Setup Source Directories -->
-	<property name="exe" location="${basedir}/exe"/>
-	<property name="src" location="${basedir}/src"/>
+	<property name="src" location="${basedir}"/>
 
 	<!-- Define where most of our compiled tools will live -->
 	<property name="tools_home" location="${build}/bin"/>
-	<property name="bin_home" location="${exe}/linux/bin"/>
 	<property environment="env"/>
 
 	<!-- The init target handles the environment setup - not much to do but create directories -->
@@ -28,8 +36,7 @@
 	</target>
 
 	<target name="echoprops">
-		<echoproperties/>
-		<echo>IP Address: ${ADDR4}</echo>
+		<echo>Standalone ${db_backend} build in ${build}</echo>
 	</target>
 
 	<target name="swg" description="builds the entire SWG SRC codebase" depends="clean,build_src">
@@ -119,7 +126,7 @@
 			<env key="CC" value="${cc_compiler}" unless:true="${use_gcc}"/>
 			<env key="CXX" value="${cxx_compiler}" unless:true="${use_gcc}"/>
 			<env key="LDFLAGS" value="-L/usr/lib64"/>
-			<env key="CMAKE_PREFIX_PATH" value="/usr/lib64:/lib64"/>
+			<env key="CMAKE_PREFIX_PATH" value="/usr/lib64:/lib64" unless:set="env.CMAKE_PREFIX_PATH"/>
 			<arg value="-DSWG_DATABASE=${db_backend}"/>
 			<arg value="-DCMAKE_BUILD_TYPE=${src_build_type}"/>
 			<arg value="${src}"/>
@@ -146,7 +153,7 @@
 	</target>
 
 	<!-- Compiles the SRC (C++) code -->
-	<target name="build_src" description="compile server code" depends="init,prepare_src,prepare_src_x86,get_num_procs,strip_src">
+	<target name="build_src" description="compile server code" depends="init,prepare_src,prepare_src_x86,get_num_procs">
 		<exec executable="make" dir="${build}" failonerror="true">
 			<env key="CC" value="${cc_compiler}"/>
 			<env key="CXX" value="${cxx_compiler}"/>
@@ -155,7 +162,7 @@
 	</target>
 
 	<target name="create_symlinks">
-		<symlink link="${basedir}/exe/linux/bin" resource="${tools_home}" overwrite="true"/>
+		<echo>Standalone binaries are in ${tools_home}. Use the parent Ant build to install a server.</echo>
 	</target>
 	
 </project>
