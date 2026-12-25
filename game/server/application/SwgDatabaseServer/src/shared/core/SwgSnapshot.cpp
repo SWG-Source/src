@@ -17,6 +17,9 @@
 #include "SwgDatabaseServer/OfflineMoneyCustomPersistStep.h"
 #include "SwgDatabaseServer/PersistableWaypoint.h"
 #include "localizationArchive/StringIdArchive.h"
+#ifdef DBLIBRARY_POSTGRESQL
+#include "serverDatabase/ChunkLocator.h"
+#endif
 #include "serverDatabase/ConfigServerDatabase.h"
 #include "serverDatabase/DatabaseProcess.h"
 #include "serverDatabase/GameServerConnection.h"
@@ -459,13 +462,30 @@ bool SwgSnapshot::load(DB::Session *session) {
     if (!session->setAutoCommitMode(false)) return false;
 
     int objectCount = 0;
-    int objectsLocated;
-
-    for (LocatorListType::iterator loc = m_locatorList.begin(); loc != m_locatorList.end(); ++loc) {
-        if (!((*loc)->locateObjects(session, schema, objectsLocated))) {
-            return false;
+#ifdef DBLIBRARY_POSTGRESQL
+    // Only group pure world loads. Mixed loads, explicitly qualified schemas
+    // and per-chunk timing retain the individual locator calls.
+    std::vector<ChunkLocator *> chunks;
+    if (schema.empty() && m_locatorList.size() > 1 && !ConfigServerDatabase::getLogChunkLoading()) {
+        for (ObjectLocator *locator : m_locatorList) {
+            auto *chunk = dynamic_cast<ChunkLocator *>(locator);
+            if (!chunk) {
+                chunks.clear();
+                break;
+            }
+            chunks.push_back(chunk);
         }
-        objectCount += objectsLocated;
+    }
+    if (!chunks.empty()) {
+        if (!ChunkLocator::locateBatch(session, chunks, objectCount)) return false;
+    } else
+#endif
+    {
+        for (ObjectLocator *locator : m_locatorList) {
+            int objectsLocated;
+            if (!locator->locateObjects(session, schema, objectsLocated)) return false;
+            objectCount += objectsLocated;
+        }
     }
     LOG("LoadTimes", ("Snapshot has %i objects", objectCount));
     DEBUG_REPORT_LOG(ConfigServerDatabase::getLogObjectLoading(), ("Objects Located.\n"));

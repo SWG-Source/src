@@ -10,15 +10,15 @@
 
 #include "serverDatabase/ObjectLocator.h"
 
+#ifdef DBLIBRARY_POSTGRESQL
+#include <vector>
+#endif
+
 // ======================================================================
 
 /**
  * Given a sceneID and map coordinates, locates all the objects in that
  * chunk.  Adds them to the list of objects to be loaded by the Snapshot.
- *
- * @todo It will be common to have a bunch of these attached to the same
- * snapshot.  Maybe it would be more efficient to find a way to combine
- * them.
  */
 class ChunkLocator : public ObjectLocator
 {
@@ -29,6 +29,10 @@ class ChunkLocator : public ObjectLocator
   public:
 	virtual bool locateObjects(DB::Session *session, const std::string &schema, int &objectsLocated);
 	virtual void sendPostBaselinesCustomData(GameServerConnection &conn) const;
+
+#ifdef DBLIBRARY_POSTGRESQL
+	static bool locateBatch(DB::Session *session, std::vector<ChunkLocator *> const &chunks, int &objectsLocated);
+#endif
 
   private:
 	int m_nodeX;

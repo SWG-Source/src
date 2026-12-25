@@ -19,6 +19,13 @@
 #include "sharedNetworkMessages/BatchBaselinesMessage.h"
 
 #include "TestConnection.h"
+#ifdef DBLIBRARY_POSTGRESQL
+#include "serverDatabase/ChunkLocator.h"
+#include "serverDatabase/ConfigServerDatabase.h"
+#include "sharedFoundation/ConfigFile.h"
+#include "sharedFoundation/PerThreadData.h"
+#include "sharedFoundation/ExitChain.h"
+#endif
 
 #include <cstdio>
 
@@ -78,6 +85,35 @@ int main()
 	if (!session)
 		return 1;
 	session->setAutoCommitMode(false);
+#ifdef DBLIBRARY_POSTGRESQL
+	PerThreadData::install();
+	ConfigFile::install();
+	ConfigServerDatabase::install();
+	{
+		check(run(session, "insert into objects (object_id,contained_by,deleted,scene_id,node_x,node_z,player_controlled,load_contents) values "
+			"(770000211,0,0,'test,one',-4,7,'N','Y'),(770000212,770000211,0,'test,one',-4,7,'N','N'),"
+			"(770000213,0,0,'test,two',-4,7,'N','Y'),(770000214,0,0,'test,one',-5,7,'N','N'),"
+			"(770000215,0,0,'test,one',-4,7,'Y','N'),(770000216,0,1,'test,one',-4,7,'N','N')"),
+			"seed two scenes with contents, a neighboring chunk, a player and a deleted object");
+		ChunkLocator first(-4, 7, "test,one", 1, true);
+		ChunkLocator second(-4, 7, "test,two", 1, true);
+		ChunkLocator empty(7, -4, "test,one", 1, true);
+		ChunkLocator duplicate(-4, 7, "test,one", 1, true);
+		std::vector<ChunkLocator *> chunks = {&empty, &first, &second, &duplicate};
+		int total = 0;
+		check(ChunkLocator::locateBatch(session, chunks, total) && total == 3, "chunk batch loads roots and descendants once");
+		check(run(session, "do $$ begin if (select array_agg(object_id order by object_id) from pg_temp.object_list) "
+			"is distinct from array[770000211,770000212,770000213]::bigint[] then raise exception 'wrong chunk contents'; end if; end $$"),
+			"chunk batch keeps scene, coordinates and eligibility paired");
+		check(ChunkLocator::locateBatch(session, chunks, total) && total == 0, "repeat chunk batch adds no duplicate objects");
+		check(run(session, "delete from pg_temp.object_list"), "reset temporary snapshot list");
+		// The default load group holds 200 chunks. A match at the end
+		// catches truncated arrays or result sets at a fetch boundary.
+		std::vector<ChunkLocator *> full(199, &empty);
+		full.push_back(&first);
+		check(ChunkLocator::locateBatch(session, full, total) && total == 2, "full batch includes its last chunk");
+	}
+#endif
 	check(run(session, "insert into creature_objects (object_id, posture, rank) values (770000201, 0, 3)")
 		&& run(session, "insert into creature_objects (object_id, posture, rank) values (770000202, 1, 256)")
 		&& run(session, "insert into creature_objects (object_id, posture, rank) values (770000203, 128, 2)")
@@ -163,6 +199,9 @@ int main()
 
 	server->releaseSession(session);
 	server->disconnect();
+#ifdef DBLIBRARY_POSTGRESQL
+	ExitChain::quit();
+#endif
 	printf("%s: %d failure(s)\n", s_failures == 0 ? "ALL PASSED" : "FAILED", s_failures);
 	return s_failures == 0 ? 0 : 1;
 }
