@@ -3,6 +3,8 @@ set(SHARED_SOURCES
 	shared/ConfigSharedRegex.cpp
 	shared/ConfigSharedRegex.h
 	shared/FirstSharedRegex.h
+	shared/RegexPattern.cpp
+	shared/RegexPattern.h
 	shared/SetupSharedRegex.cpp
 	shared/SetupSharedRegex.h
 )
@@ -38,6 +40,13 @@ add_library(sharedRegex STATIC
 	${PLATFORM_SOURCES}
 )
 
+if(PCRE_USE_PCRE2)
+	target_compile_definitions(sharedRegex PUBLIC SWG_USE_PCRE2)
+endif()
+
 target_link_libraries(sharedRegex
 	${PCRE_LIBRARY}
 )
+
+add_executable(regex_pattern_test EXCLUDE_FROM_ALL ../test/RegexPatternTest.cpp)
+target_link_libraries(regex_pattern_test sharedRegex)

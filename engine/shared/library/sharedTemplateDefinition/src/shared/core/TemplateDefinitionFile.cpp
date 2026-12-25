@@ -11,7 +11,6 @@
 #include "TemplateGlobals.h"
 #include "TemplateDefinitionFile.h"
 #include "TemplateData.h"
-#include "sharedRegex/RegexServices.h"
 #include "sharedFoundation/SetupSharedFoundation.h"
 
 //==============================================================================
@@ -21,8 +20,7 @@
  */
 TemplateDefinitionFile::TemplateDefinitionFile(void) :
 	m_baseDefinitionFile(nullptr),
-	m_writeForCompilerFlag(false),
-	m_filterCompiledRegex(nullptr)
+	m_writeForCompilerFlag(false)
 {
 	cleanup();
 }	// TemplateDefinitionFile::TemplateDefinitionFile
@@ -65,11 +63,7 @@ void TemplateDefinitionFile::cleanup(void)
 	}
 	m_templateMap.clear();
 
-	if (m_filterCompiledRegex != nullptr)
-	{
-		RegexServices::freeMemory(m_filterCompiledRegex);
-		m_filterCompiledRegex = nullptr;
-	}
+	m_filterCompiledRegex.clear();
 }	// TemplateDefinitionFile::cleanup
 
 /**
@@ -127,16 +121,13 @@ bool TemplateDefinitionFile::isValidTemplateName(const Filename & name) const
 			return true;
 	}
 
-	int const maxCaptureCount = 10;
-	int const matchDataElementCount = maxCaptureCount * 3;
-	int       matchData[matchDataElementCount];
-
-	int const matchCode = pcre_exec(m_filterCompiledRegex, nullptr, name.getName().c_str(), name.getName().length(), 0, 0, matchData, matchDataElementCount);
+	RegexPattern::Matcher matcher;
+	int const matchCode = matcher.match(m_filterCompiledRegex, name.getName());
 	bool const result = (matchCode >= 0);
 
 	if (matchCode < -1)
 	{
-		fprintf(stderr, "ERROR: pcre_exec() failed, error code [%d].\n", matchCode);
+		fprintf(stderr, "ERROR: Regex match failed, error code [%d].\n", matchCode);
 		return false;
 	}
 
@@ -569,20 +560,9 @@ int TemplateDefinitionFile::parse(File &fp)
 			line = getNextWhitespaceToken(line, token);
 			m_templateNameFilter = token;
 
-			//-- Attempt to compile the regex.
-			if (m_filterCompiledRegex != nullptr)
-			{
-				// First free the existing compiled regex.
-				RegexServices::freeMemory(m_filterCompiledRegex);
-				m_filterCompiledRegex = nullptr;
-			}
-
-			//-- Compile the new regex.
-			char const *errorString = nullptr;
-			int         errorOffset = 0;
-
-			m_filterCompiledRegex = pcre_compile(m_templateNameFilter.c_str(), 0, &errorString, &errorOffset, nullptr);
-			WARNING(m_filterCompiledRegex == nullptr, ("TemplateDefinitionFile::parse(): pcre_compile() failed, error=[%s], errorOffset=[%d], regex text=[%s].", errorString, errorOffset, m_templateNameFilter.c_str()));
+			std::string error;
+			m_filterCompiledRegex.compile(m_templateNameFilter.c_str(), error);
+			WARNING(!m_filterCompiledRegex.isValid(), ("TemplateDefinitionFile::parse(): invalid filter [%s]: %s", m_templateNameFilter.c_str(), error.c_str()));
 		}
 		else if (strcmp(token, "clientpath") == 0 ||
 			strcmp(token, "serverpath") == 0 ||

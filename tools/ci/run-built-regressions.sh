@@ -9,6 +9,8 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 printf 'int main(void) { return 0; }\n' | gcc -m64 -x c - -o "$scratch/other-class"
 command -v addr2line >/dev/null
+cmake --build "$build" --target regex_pattern_test
+"$build/bin/regex_pattern_test"
 sh engine/shared/library/sharedFoundation/test/clock-test.sh "$root" "$build"
 sh engine/shared/library/sharedFile/test/linux/osfile-test.sh "$build"
 sh engine/shared/library/sharedDebug/test/linux/debughelp-test.sh "$build"

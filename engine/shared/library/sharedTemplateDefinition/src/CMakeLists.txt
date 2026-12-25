@@ -55,3 +55,5 @@ add_library(sharedTemplateDefinition STATIC
 	${SHARED_SOURCES}
 	${PLATFORM_SOURCES}
 )
+
+target_link_libraries(sharedTemplateDefinition sharedRegex)

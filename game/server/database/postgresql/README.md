@@ -15,7 +15,7 @@ ant start
 
 Use `ant stop` to request a final save. After a backup, `ant update_swg` updates the stopped installation on its original database. Startup and updates reject an empty or incompatible world. For migration, use the separate workflow below before creating a new world.
 
-Outside the VM, install the SWG build tools, libpq headers, the PostgreSQL client and Python 3. Set `java_home.64` to your JDK path if it differs from the parent defaults.
+Outside the Tumbleweed VM, install the SWG build tools, libpq headers, the PostgreSQL client, Python 3 and the 8-bit PCRE2 library with its development headers. CMake also accepts PCRE1 on older installations. Set `java_home.64 = ${java.home}` in `local.properties` to follow the JDK running Ant, or supply a specific JDK path.
 
 Create a dedicated empty UTF-8 database with an application role that owns it, can create objects in `public` and can create temporary tables. Keep `public` first in its search path. Configure authentication through libpq, for example with a matching `.pgpass` file. For an existing world, use the importer **before** running any setup or starting the server.
 

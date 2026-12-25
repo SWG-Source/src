@@ -790,6 +790,7 @@ add_library(serverGame STATIC
 target_link_libraries(serverGame
 	sharedCommandParser
 	sharedPathfinding
+	sharedRegex
 	sharedSkillSystem
 	sharedTerrain
 )

@@ -11,9 +11,8 @@
 #include "StringId.h"
 #include "Unicode.h"
 #include "UnicodeUtils.h"
-#include "pcre.h"
 #include "sharedFoundation/PointerDeleter.h"
-#include "sharedRegex/RegexServices.h"
+#include "sharedRegex/RegexPattern.h"
 #include "sharedUtility/DataTable.h"
 
 #include <algorithm>
@@ -25,17 +24,15 @@ class RegexList::Entry
 public:
 
 	Entry(char const *pattern, bool matchWords, char const *reason);
-	~Entry();
-
-	pcre const        *getCompiledRegex() const;
+	RegexPattern const &getCompiledRegex() const;
 	bool               getMatchWords() const;
 	std::string const &getReason() const;
 
 private:
 
-	pcre                         *m_pcre;
-	bool                          m_matchWords;
-	std::string                   m_reason;
+	RegexPattern m_pattern;
+	bool         m_matchWords;
+	std::string  m_reason;
 
 };
 
@@ -44,37 +41,22 @@ private:
 // ======================================================================
 
 RegexList::Entry::Entry(char const *pattern, bool matchWords, char const *reason):
-	m_pcre(0),
 	m_matchWords(matchWords),
 	m_reason(reason)
 {
 	NOT_NULL(pattern);
 	NOT_NULL(reason);
 
-	//-- Compile the regular expression pattern.
-	char const *errorString = 0;
-	int         errorOffset = 0;
-
-	m_pcre = pcre_compile(pattern, 0, &errorString, &errorOffset, nullptr);
-	WARNING(!m_pcre, ("failed to compile regex pattern [%s] into a pcre regex.", pattern));
+	std::string error;
+	m_pattern.compile(pattern, error);
+	WARNING(!m_pattern.isValid(), ("Failed to compile name filter [%s]: %s", pattern, error.c_str()));
 }
 
 // ----------------------------------------------------------------------
 
-RegexList::Entry::~Entry()
+inline RegexPattern const &RegexList::Entry::getCompiledRegex() const
 {
-	if (m_pcre)
-	{
-		RegexServices::freeMemory(m_pcre);
-		m_pcre = 0;
-	}
-}
-
-// ----------------------------------------------------------------------
-
-inline pcre const *RegexList::Entry::getCompiledRegex() const
-{
-	return m_pcre;
+	return m_pattern;
 }
 
 // ----------------------------------------------------------------------
@@ -154,9 +136,7 @@ bool RegexList::doesStringMatch(const Unicode::String &name, std::string &ruleDe
 		}
 	}
 
-	int const maxCaptureCount  = 10;
-	int const dataElementCount = maxCaptureCount * 3;
-	int       captureData[dataElementCount];
+	RegexPattern::Matcher matcher;
 
 	//-- Test each rule against the input.
 	EntryVector::const_iterator const endIt = m_regexList.end();
@@ -166,8 +146,8 @@ bool RegexList::doesStringMatch(const Unicode::String &name, std::string &ruleDe
 		if (!entry)
 			continue;
 
-		pcre const *const compiledRegex = entry->getCompiledRegex();
-		if (!compiledRegex)
+		RegexPattern const &compiledRegex = entry->getCompiledRegex();
+		if (!compiledRegex.isValid())
 			continue;
 
 		if (entry->getMatchWords())
@@ -175,26 +155,26 @@ bool RegexList::doesStringMatch(const Unicode::String &name, std::string &ruleDe
 			std::vector<std::string>::iterator nameIter;
 			for (nameIter = names.begin(); nameIter != names.end(); ++nameIter)
 			{
-				int const returnCode = pcre_exec(compiledRegex, nullptr, nameIter->c_str(), nameIter->length(), 0, 0, captureData, dataElementCount);
+				int const returnCode = matcher.match(compiledRegex, *nameIter);
 				if (returnCode >= 0)
 				{
 					ruleDescription = entry->getReason();
 					if(std::find(ignoreRules.begin(), ignoreRules.end(), ruleDescription) == ignoreRules.end())
 						return true;
 				}
-				WARNING(returnCode < -1, ("RegexList::doesStringMatch(): pcre_exec() failed, return code [%d].", returnCode));
+				WARNING(returnCode < -1, ("RegexList::doesStringMatch(): regex match failed, return code [%d].", returnCode));
 			}
 		}
 		else
 		{
-			int const returnCode = pcre_exec(compiledRegex, nullptr, testName.c_str(), testName.length(), 0, 0, captureData, dataElementCount);
+			int const returnCode = matcher.match(compiledRegex, testName);
 			if (returnCode >= 0)
 			{
 				ruleDescription = entry->getReason();
 				if(std::find(ignoreRules.begin(), ignoreRules.end(), ruleDescription) == ignoreRules.end())
 						return true;
 			}
-			WARNING(returnCode < -1, ("RegexList::doesStringMatch(): pcre_exec() failed, return code [%d].", returnCode));			
+			WARNING(returnCode < -1, ("RegexList::doesStringMatch(): regex match failed, return code [%d].", returnCode));
 		}
 	}
 
