@@ -1,0 +1,3 @@
+# Optional offline Oracle import only. No Python drivers needed by the server.
+oracledb>=2.4,<5
+psycopg[binary]>=3.2,<4

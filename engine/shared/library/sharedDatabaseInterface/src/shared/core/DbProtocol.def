@@ -15,6 +15,7 @@ namespace DB
 	const int PROTOCOL_DEFAULT=0;	
 	const int PROTOCOL_ODBC=1;	
 	const int PROTOCOL_OCI=2;
+	const int PROTOCOL_POSTGRESQL=3;
 
 	typedef int Protocol;
 

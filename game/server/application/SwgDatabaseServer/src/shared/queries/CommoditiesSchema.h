@@ -75,9 +75,9 @@ struct MarketAuctionsRow : public DB::Row
 	DB::BindableInt32         buy_now_price;
 	DB::BindableInt32         auction_timer;
 	DB::BindableString<4000> oob;
-	DB::BindableUnicode<1024>user_description;
+	DB::BindableUnicode<4000>user_description;
 	DB::BindableInt32         category;
-	DB::BindableUnicode<1024>item_name;
+	DB::BindableUnicode<4000>item_name;
 	DB::BindableInt32         item_timer;
 	DB::BindableInt32         active;
 	DB::BindableInt32         item_size;

@@ -12,5 +12,3 @@ CREATE TABLE "AUTOMATED_QUERIES"
 );  
 
 grant select on AUTOMATED_QUERIES to public;
-~
-

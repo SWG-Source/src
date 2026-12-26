@@ -37,18 +37,16 @@ namespace DB
 		// maxSize must fit the int indicator; the constructor checks it.
 		BufferString(size_t maxSize);
 
-		// A copy of a column holds at most that column's S bytes. setValue()
-		// enforces the bound, because re-encoding a Unicode value can change
-		// its length.
+		// Preserve a NULL (no delta) and the exact bytes of a non-NULL
+		// column. Re-encoding a fetched Unicode value can expand it.
 		template<int S>
 			BufferString(const BindableString<S> & rhs) :
 				Bindable(),
 				m_value(),
 				m_maxSize(static_cast<size_t>(S))
 			{
-				std::string value;
-				rhs.getValue(value);
-				setValue(value);
+				if (!rhs.isNull())
+					setValue(rhs.getValueASCII());
 			}
 			
 		template<int S>
@@ -57,7 +55,8 @@ namespace DB
 				m_value(),
 				m_maxSize(static_cast<size_t>(S))
 			{
-				setValue(Unicode::wideToUTF8(rhs.getValue()));
+				if (!rhs.isNull())
+					setValue(rhs.getDatabaseBytes());
 			}
 
 	  public:

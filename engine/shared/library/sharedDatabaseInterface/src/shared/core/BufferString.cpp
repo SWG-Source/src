@@ -10,6 +10,7 @@
 
 #include "UnicodeUtils.h"
 #include "sharedDatabaseInterface/DbCheckedConversion.h"
+#include "sharedDatabaseInterface/DbBindableUnicode.h"
 #include "sharedDatabaseInterface/DbServer.h"
 #include "sharedDatabaseInterface/NullEncodedStandardString.h"
 #include "sharedDatabaseInterface/NullEncodedUnicodeString.h"
@@ -50,7 +51,7 @@ void BufferString::getValue(Unicode::String & value) const
 	if (isNull())
 		value.clear();
 	else
-		value=Unicode::utf8ToWide(m_value);
+		value=BindableUnicodeBase::fromDatabase(m_value);
 }
 
 // ----------------------------------------------------------------------
@@ -62,7 +63,7 @@ Unicode::String BufferString::getValue() const
 	if (isNull())
 		return empty;
 	else
-		return Unicode::utf8ToWide(m_value);
+		return BindableUnicodeBase::fromDatabase(m_value);
 }
 
 // ----------------------------------------------------------------------
@@ -108,7 +109,7 @@ void BufferString::setValue(const std::string & value)
 
 void BufferString::setValue(const Unicode::String & value)
 {
-	setValue(Unicode::wideToUTF8(value));
+	setValue(BindableUnicodeBase::toDatabase(value));
 }
 
 // ----------------------------------------------------------------------

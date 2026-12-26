@@ -158,11 +158,7 @@ bool DB::OCIQueryImpl::preprocessBinds()
 			(*i)->indicator=-1;
 		else
 		{
-			// The Bindable's indicator is its data length in bytes. OCI takes
-			// the actual length as a ub2, which for a string parameter also
-			// counts the terminating null.
-			int const dataLength = *((*i)->owner->getIndicator());
-			int const bindLength = (*i)->stringAdjust ? dataLength + 1 : dataLength;
+			int const bindLength = *(*i)->owner->getIndicator();
 			if (!DB::checkedNarrow(bindLength, (*i)->length, "OCI bind actual length", m_sql.c_str()))
 				return false;
 			(*i)->indicator=1;
@@ -248,7 +244,9 @@ bool DB::OCIQueryImpl::exec()
 			}
 			else
 			{
-				postProcessResults(1); // in this mode, Oracle implicitly fetches the first row (iters is 1)
+				// In this mode Oracle implicitly fetches the first row (iters is 1).
+				if (!postProcessResults(1))
+					return false;
 				
 				m_endOfData=false;
 				m_dataReady=true;
@@ -351,8 +349,7 @@ int DB::OCIQueryImpl::finishFetch(unsigned int rows)
 	}
 	if (!DB::checkedNarrow(rows, result, "OCI rows fetched", m_sql.c_str()))
 		return -1;
-	postProcessResults(rows);
-	return result;
+	return postProcessResults(rows) ? result : -1;
 }
 
 // ----------------------------------------------------------------------
@@ -363,47 +360,43 @@ int DB::OCIQueryImpl::finishFetch(unsigned int rows)
  * only the first rowsFetched elements received rows from this fetch; the
  * rest of the batch is stale and must not be touched.
  */
-void DB::OCIQueryImpl::postProcessResults(size_t rowsFetched)
+bool DB::OCIQueryImpl::postProcessResults(size_t rowsFetched)
 {
 	DEBUG_FATAL(rowsFetched > m_numElements, ("postProcessResults: %zu rows fetched into a batch of %zu", rowsFetched, m_numElements));
 
-	if (m_numElements == 1)
+	for (BindRec *br : bindRecList)
 	{
-		for (BindRecListType::iterator i=bindRecList.begin(); i!=bindRecList.end(); ++i)
+		// Only column definitions use the array indicators. Parameters
+		// are scalar even if the query fetches its columns in batches.
+		if (br->defnp && br->m_indicatorArray)
 		{
-			if ((*i)->indicator==-1)
-				(*i)->owner->setNull();
-			else
-				*((*i)->owner->getIndicator())=(*i)->length;
-		}
-	}
-	else
-	{
-		for (BindRecListType::iterator i=bindRecList.begin(); i!=bindRecList.end(); ++i)
-		{
-			if ((*i)->m_indicatorArray)
+			for (size_t j = 0; j < rowsFetched; ++j)
 			{
-				for (size_t j=0; j<rowsFetched; ++j)
-				{
-					Bindable *owner = reinterpret_cast<Bindable*>(reinterpret_cast<char*>((*i)->owner) + m_skipSize * j); // if OCI can do something this ugly, so can I
-				
-					if ((*i)->m_indicatorArray[j]==-1)
-						owner->setNull();
-					else
-						*(owner->getIndicator())=(*i)->m_lengthArray[j];
-				}
-			}
-			else
-			{
-				// this query involves bulk binds, but this parameter is not one of them.  Treat it as a single bind.
-				if ((*i)->indicator==-1)
-					(*i)->owner->setNull();
+				Bindable *owner = reinterpret_cast<Bindable *>(reinterpret_cast<char *>(br->owner) + m_skipSize * j);
+				if (br->m_indicatorArray[j] == -1)
+					owner->setNull();
 				else
-					*((*i)->owner->getIndicator())=(*i)->length;
-			
+					*owner->getIndicator() = br->m_lengthArray[j];
 			}
 		}
+		else if (br->indicator == -1)
+			br->owner->setNull();
+		else
+		{
+			if (br->textParameter)
+			{
+				if (br->length > br->textCapacity)
+				{
+					LOG("DatabaseError", ("OCI returned an oversized text parameter - %s", m_sql.c_str()));
+					return false;
+				}
+				// Bindables reserve one extra byte for C-string callers.
+				br->textParameter[br->length] = '\0';
+			}
+			*br->owner->getIndicator() = br->length;
+		}
 	}
+	return true;
 }
 
 // ----------------------------------------------------------------------
@@ -493,7 +486,8 @@ DB::OCIQueryImpl::BindRec::BindRec(size_t numElements) :
 		bindp(0),
 		indicator(-1),
 		length(0),
-		stringAdjust(false),
+		textParameter(nullptr),
+		textCapacity(0),
 		m_numElements(numElements),
 		m_indicatorArray(nullptr),
 		m_lengthArray(nullptr)
@@ -684,28 +678,28 @@ bool DB::OCIQueryImpl::bindCol(BindableStringBase &buffer)
 
 // ----------------------------------------------------------------------
 
+// SQLT_STR counts the terminator on input, leaves that length unchanged
+// on an input-only bind and stops at the first embedded NUL. SQLT_CHR
+// carries the exact byte length both ways, including on repeated execution.
+bool DB::OCIQueryImpl::bindTextParameter(Bindable &owner, void *data, int capacity)
+{
+	BindRec *br = addBindRec(owner);
+	br->textParameter = static_cast<char *>(data);
+	br->textCapacity = capacity;
+	if (!m_server->checkerr(*m_session, OCIBindByPos(m_stmthp, &br->bindp, m_session->errhp,
+		nextParameter++, data, capacity, SQLT_CHR, &br->indicator, &br->length, 0, 0, 0, OCI_DEFAULT)))
+	{
+		LOG("DatabaseError", ("Could not bind text parameter - %s", m_sql.c_str()));
+		return false;
+	}
+	return true;
+}
+
+// ----------------------------------------------------------------------
+
 bool DB::OCIQueryImpl::bindParameter(BindableStringBase &buffer)
 {
-	BindRec *br=addBindRec(buffer);
-
-	br->stringAdjust=true;
-	if(!(m_server->checkerr(*m_session, OCIBindByPos (m_stmthp,
-															 &(br->bindp),
-															 m_session->errhp,
-															 nextParameter++,
-															 buffer.getBuffer(),
-															 buffer.getS()+1,
-															 SQLT_STR,
-															 &(br->indicator),
-															 &(br->length),
-															 0,
-															 0,
-															 0,
-															 OCI_DEFAULT)))) {
-        LOG("DatabaseError", ("Could not bind parameter of statement (by position) - %s", m_sql.c_str()));
-        return false;
-    }
-    return true;
+	return bindTextParameter(buffer, buffer.getBuffer(), buffer.getS());
 }
 
 // ----------------------------------------------------------------------
@@ -736,29 +730,10 @@ bool DB::OCIQueryImpl::bindCol(BindableUnicodeBase &buffer)
 
 bool DB::OCIQueryImpl::bindParameter(BindableUnicodeBase &buffer)
 {
-	BindRec *br=addBindRec(buffer);
-
-	br->stringAdjust=true; // preprocessBinds() sets the actual length before every execute
-	if(!(m_server->checkerr(*m_session, OCIBindByPos (m_stmthp,
-															 &(br->bindp),
-															 m_session->errhp,
-															 nextParameter++,
-															 buffer.getBuffer(),
-															 buffer.getS()+1,
-															 SQLT_STR,
-															 &(br->indicator),
-															 &(br->length),
-															 0,
-															 0,
-															 0,
-															 OCI_DEFAULT)))) {
-        LOG("DatabaseError", ("Could not bind parameter of statement (by position) (BindableUnicodeBase) - %s", m_sql.c_str()));
-        return false;
-    }
-    return true;
+	return bindTextParameter(buffer, buffer.getBuffer(), buffer.getS());
 }
 
-// ======================================================================
+// ----------------------------------------------------------------------
 
 bool DB::OCIQueryImpl::bindCol(BindableDouble &buffer)
 {
@@ -834,26 +809,7 @@ bool DB::OCIQueryImpl::bindCol(BindableBool &buffer)
 
 bool DB::OCIQueryImpl::bindParameter(BindableBool &buffer)
 {
-	BindRec *br=addBindRec(buffer);
-
-	br->stringAdjust=true;
-	if(!(m_server->checkerr(*m_session, OCIBindByPos (m_stmthp,
-															 &(br->bindp),
-															 m_session->errhp,
-															 nextParameter++,
-															 buffer.getBuffer(),
-															 2,
-															 SQLT_STR,
-															 &(br->indicator),
-															 &(br->length),
-															 0,
-															 0,
-															 0,
-															 OCI_DEFAULT)))) {
-        LOG("DatabaseError", ("Could not bind parameter of statement (by array) (BindableBool) - %s", m_sql.c_str()));
-        return false;
-    }
-    return true;
+	return bindTextParameter(buffer, buffer.getBuffer(), 1);
 }
 
 // ----------------------------------------------------------------------

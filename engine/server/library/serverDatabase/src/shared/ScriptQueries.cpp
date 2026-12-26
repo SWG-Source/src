@@ -83,7 +83,7 @@ bool GetScripts::bindColumns()
 
 DB::Query::QueryMode GetScripts::getExecutionMode() const
 {
-	if (getProtocol()==DB::PROTOCOL_OCI)
+	if (getProtocol()!=DB::PROTOCOL_ODBC)
 		return (MODE_PLSQL_REFCURSOR);
 	else
 		return (MODE_SQL);

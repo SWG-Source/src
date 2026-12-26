@@ -1223,6 +1223,8 @@ namespace Auction
 		{
 			return Unicode::emptyString;
 		}
+		// These names contain a NUL before the quantity. Pass the whole
+		// Unicode::String through the auction messages, never just data().
 		const Unicode::String objectName = ((itemLocalizedName.size() > 0) ? itemLocalizedName : item->getEncodedObjectName());
 		const ResourceContainerObject * const resourceContainer = dynamic_cast<const ResourceContainerObject *>(item);
 		if (resourceContainer)
@@ -1517,14 +1519,14 @@ void CommoditiesMarket::auctionCreate(CreatureObject &owner, ServerObject &item,
 				minBid,
 				timer,
 				itemId,
-				objectName.size(), objectName.data(),
+				objectName.size(), objectName,
 				got,
 				itemObjectTemplateId,
 				timer+ConfigServerGame::getUnclaimedAuctionItemDestroyTimeSec(),
 				auctionContainer.getNetworkId(),
 				getLocationString(auctionContainer),
 				flags,
-				userDescription.size(), userDescription.data(),
+				userDescription.size(), userDescription,
 				attributes,
 				itemSize,
 				owner.getModValue("manage_vendor"),
@@ -1770,7 +1772,7 @@ void CommoditiesMarket::auctionCreateImmediate(CreatureObject &owner, ServerObje
 				auctionContainer.getNetworkId(),
 				getLocationString(auctionContainer),
 				flags,
-				userDescription.size(), userDescription.data(),
+				userDescription.size(), userDescription,
 				attributes,
 				itemSize,
 				owner.getModValue("manage_vendor"),
@@ -3346,7 +3348,7 @@ bool CommoditiesMarket::restoreItem(ServerObject& item, TangibleObject & vendor)
 				1000,
 				item.getNetworkId(),
 				objectName.size(),
-				objectName.data(),
+				objectName,
 				got,
 				itemObjectTemplateId,
 				time(0) + ConfigServerGame::getUnclaimedAuctionItemDestroyTimeSec(),
@@ -3354,7 +3356,7 @@ bool CommoditiesMarket::restoreItem(ServerObject& item, TangibleObject & vendor)
 				getLocationString(vendor),
 				0,
 				userDescription.size(),
-				userDescription.data(),
+				userDescription,
 				attributes,
 				itemSize,
 				owner->getModValue("manage_vendor"),

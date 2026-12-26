@@ -8,9 +8,8 @@
 #include "SwgDatabaseServer/FirstSwgDatabaseServer.h"
 #include "TaskObjectTemplateListUpdater.h"
 
-#include "SwgDatabaseServer/ObjvarNameManager.h"
-#include "serverDatabase/DatabaseProcess.h"
-#include "serverDatabase/Loader.h"
+#include <fstream>
+#include <sstream>
 #include "sharedDatabaseInterface/DbSession.h"
 #include "sharedLog/Log.h"
 
@@ -19,59 +18,71 @@
 // This file can be found in:
 //     ../../dsrc/sku.0/sys.server/built/game/misc/object_template_crc_string_table.tab
 //
+namespace
+{
+	class TemplateQuery : public DB::Query
+	{
+	public:
+		explicit TemplateQuery(bool insert) : m_insert(insert) {}
+		void getSQL(std::string &sql) override
+		{
+			if (!m_insert)
+				sql = "delete from object_templates";
+			else
+				sql = getProtocol() == DB::PROTOCOL_POSTGRESQL
+				    ? "insert into object_templates(id, name) values ($1, $2)"
+				    : "insert into object_templates(id, name) values (:id, :name)";
+		}
+		bool bindParameters() override { return !m_insert || (bindParameter(id) && bindParameter(name)); }
+		bool bindColumns() override { return true; }
+		QueryMode getExecutionMode() const override { return MODE_DML; }
+		DB::BindableUint32 id;
+		DB::BindableString<255> name;
+	private:
+		bool const m_insert;
+	};
+}
+
 bool TaskObjectTemplateListUpdater::process(DB::Session *session)
 {
-	if ( m_sPath.empty() )
+	if (m_sPath.empty())
 		return true;
-	FILE *in = fopen(m_sPath.c_str(),"r");
-	if ( in )
+	std::ifstream in(m_sPath.c_str());
+	if (!in)
 	{
-		LOG("TaskObjectTemplateListUpdater",("File open OK" ));
+		LOG("TaskObjectTemplateListUpdater", ("Could not open %s", m_sPath.c_str()));
+		return true;
+	}
 
-		char s_sql[4096];
-		int i_lines = 0;
-		while(1)
+	// Replace the list atomically. The queue rolls back failed tasks.
+	if (!session->setAutoCommitMode(false))
+		return false;
+	TemplateQuery clear(false);
+	if (!session->exec(&clear))
+		return false;
+	clear.done();
+
+	TemplateQuery insert(true);
+	std::string line;
+	size_t count = 0;
+	while (std::getline(in, line))
+	{
+		std::istringstream fields(line);
+		uint32_t id;
+		std::string name;
+		if (!(fields >> std::hex >> id >> name) || name.size() > 255)
 		{
-			int32 i_id;
-			char s_name[4096];
-			int i_retval = 0;
-
-			if ( i_lines++ == 0 )  // do the delete first
-				strcpy(s_sql,"delete object_templates");
-			else  // read a line
-			{
-				i_retval = fscanf(in,"0x%X\t%s\n", &i_id, s_name );   // format = ID(hex)	Name(string)
-				if ( EOF == i_retval )   // commit after final one
-					strcpy(s_sql,"commit");
-				else if ( i_retval == 2 )  // got ID & Name
-				{
-					s_name[256]=0;  // nullptr term to make sure it fits
-					sprintf(s_sql,"insert into object_templates values (%d,'%s')",i_id,s_name);
-				}
-				else
-					continue;
-			}
-			if ( i_lines % 1000 == 0 )  // periodic log
-			{
-				LOG("TaskObjectTemplateListUpdater",("(%lld) = %s", static_cast<long long>(time(0)), s_sql ));
-			}
-			AnyQuery qry( s_sql );
-			session->exec(&qry);
-			if ( EOF == i_retval )   // done
-				break;
+			LOG("TaskObjectTemplateListUpdater", ("Invalid template at line %lu", static_cast<unsigned long>(count + 1)));
+			return false;
 		}
-		fclose(in);
+		insert.id = id;
+		insert.name = name;
+		if (!session->exec(&insert))
+			return false;
+		++count;
 	}
-
-#ifndef WIN32
-	else
-	{
-		char cwdbuf[4096];
-		LOG("TaskObjectTemplateListUpdater",("Couldn't open %s from %s", m_sPath.c_str(), getcwd(cwdbuf,4096) ));
-	}
-#endif
-
-	return true;
+	insert.done();
+	return count && in.eof() && !in.bad() && session->commitTransaction();
 }
 
 // ----------------------------------------------------------------------
@@ -79,44 +90,3 @@ bool TaskObjectTemplateListUpdater::process(DB::Session *session)
 void TaskObjectTemplateListUpdater::onComplete()
 {
 }
-
-// ======================================================================
-
-TaskObjectTemplateListUpdater::AnyQuery::AnyQuery( const char* pSQL ) : m_sSQL(pSQL)
-{
-	// Erase trailing semicolon from each line
-	size_t pos = m_sSQL.rfind(';');
-	if ( pos != std::string::npos )
-		m_sSQL.erase( pos );
-}
-
-// ----------------------------------------------------------------------
-		
-void TaskObjectTemplateListUpdater::AnyQuery::getSQL(std::string &sql)
-{
-	sql=m_sSQL;
-}
-
-// ----------------------------------------------------------------------
-
-bool TaskObjectTemplateListUpdater::AnyQuery::bindParameters()
-{
-	return true;
-}
-
-// ----------------------------------------------------------------------
-
-bool TaskObjectTemplateListUpdater::AnyQuery::bindColumns()
-{
-	return true;
-}
-
-// ----------------------------------------------------------------------
-
-DB::Query::QueryMode TaskObjectTemplateListUpdater::AnyQuery::getExecutionMode() const
-{
-	return MODE_DML;
-}
-
-
-// ======================================================================

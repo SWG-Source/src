@@ -171,7 +171,11 @@ void LazyDeleter::workerThreadLoop()
 							}
 							qry.clearData();
 							qry.done();
-							m_session->commitTransaction();
+							if (!m_session->commitTransaction())
+							{
+								succeeded = false;
+								break;
+							}
 						}
 					}
 				}
@@ -181,8 +185,8 @@ void LazyDeleter::workerThreadLoop()
 				qry.done();
 				qry.freeData();
 				if (succeeded)
-					m_session->commitTransaction();
-				else
+					succeeded = m_session->commitTransaction();
+				if (!succeeded)
 				{
 					m_session->rollbackTransaction();
 					m_session->disconnect();

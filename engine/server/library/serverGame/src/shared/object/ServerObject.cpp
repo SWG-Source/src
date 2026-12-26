@@ -6903,6 +6903,12 @@ void ServerObject::handleDisconnect(bool immediate)
 			}
 
 			PositionUpdateTracker::flushPositionUpdate(*this);
+			// The logout script and the contained PlayerObject can both write
+			// objvars. Queue their deltas before the database receives the
+			// UnloadedPlayerMessage and acknowledges the final snapshot.
+			if (isAuthoritative())
+				sendDeltasForSelfAndContents();
+
 			LogoutTracker::addPendingSave(this);
 
 			// get rid of the proxies

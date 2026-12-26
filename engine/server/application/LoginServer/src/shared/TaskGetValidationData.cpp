@@ -75,7 +75,7 @@ namespace TaskGetValidationDataNamespace
 
 	private:
 		DB::BindableUint32 station_id;
-		DB::BindableString<100> event_id;
+		DB::BindableString<255> event_id;
 		DB::BindableUint32 cluster_id;
 		DB::BindableNetworkId character_id;
 
@@ -101,7 +101,7 @@ namespace TaskGetValidationDataNamespace
 
 	private:
 		DB::BindableUint32 station_id;
-		DB::BindableString<100> item_id;
+		DB::BindableString<255> item_id;
 		DB::BindableUint32 cluster_id;
 		DB::BindableNetworkId character_id;
 

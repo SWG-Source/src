@@ -111,6 +111,10 @@ bool OfflineMoneyCustomPersistStep::afterPersist  (DB::Session *session)
 	MoneyGrabQuery qry;
 	for (GetMoneyRequestsType::const_iterator i=m_getMoneyRequests->begin(); i!=m_getMoneyRequests->end(); ++i)
 	{
+		// This is a withdrawal. Never let a negative request credit an
+		// account, including on legacy Oracle installations.
+		if ((*i)->m_amount < 0)
+			continue;
 		qry.setSource((*i)->m_sourceObject,(*i)->m_amount);
 		if (!session->exec(&qry))
 		{

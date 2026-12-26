@@ -10,6 +10,5 @@ add_library(webAPI
 	json.hpp
 )
 
-include_directories(
-	${CURL_INCLUDE_DIRS}
-)
+target_include_directories(webAPI PUBLIC ${CURL_INCLUDE_DIRS})
+target_link_libraries(webAPI ${CURL_LIBRARIES})

@@ -9,7 +9,7 @@
 #ifndef _INCLUDED_TemplateDefinitionFile_H
 #define _INCLUDED_TemplateDefinitionFile_H
 
-#include "pcre.h"
+#include "sharedRegex/RegexPattern.h"
 #include "sharedFoundation/Tag.h"
 #include "TemplateData.h"
 
@@ -69,7 +69,7 @@ private:
 	bool                            m_writeForCompilerFlag;		// flag that the C++ we are writing is for the template compiler
 	int                             m_highestVersion;
 	std::string                     m_templateNameFilter;
-	pcre                           *m_filterCompiledRegex;
+	RegexPattern                    m_filterCompiledRegex;
 };
 
 

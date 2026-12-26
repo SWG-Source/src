@@ -73,6 +73,12 @@ TaskChangeStationId::ChangeStationIdQuery::ChangeStationIdQuery() :
 
 void TaskChangeStationId::ChangeStationIdQuery::getSQL(std::string &sql)
 {
+	if (getProtocol() == DB::PROTOCOL_POSTGRESQL)
+	{
+		sql = "update " + DatabaseProcess::getInstance().getSchemaQualifier() + "players set station_id = $1 where station_id = $2";
+		return;
+	}
+
 	sql = std::string("begin Update ")+DatabaseProcess::getInstance().getSchemaQualifier()+"players Set station_id = :destination_station_id Where station_id = :source_station_id; end;";
 //	DEBUG_REPORT_LOG(true, ("TaskChangeStationId SQL: %s\n", sql.c_str()));
 }

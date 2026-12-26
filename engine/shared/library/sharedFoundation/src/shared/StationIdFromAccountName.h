@@ -53,6 +53,10 @@ namespace StationIdFromAccountName
 	bool parseAlgorithm(char const * name, Algorithm & algorithm);
 	char const * getAlgorithmName(Algorithm algorithm);
 
+	// Trims surrounding ASCII whitespace and lower-cases ASCII letters,
+	// matching the LoginServer normalization before deriving a StationId.
+	std::string normalizeAccountName(std::string const & accountName);
+
 	// A numeric account name is its own StationId (as with atoi); any other
 	// name is hashed with the chosen algorithm. accountName is the trimmed,
 	// lower-cased account name.

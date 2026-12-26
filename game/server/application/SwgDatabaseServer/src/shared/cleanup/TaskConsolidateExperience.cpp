@@ -36,7 +36,7 @@ bool TaskConsolidateExperience::process(DB::Session *session)
 	int rowsFetched = 0;
 	NOT_NULL(session);
 
-	session->setAutoCommitMode(false);
+	if (!session->setAutoCommitMode(false)) return false;
 
 	PerformanceTimer timer;
 	timer.start();
@@ -104,7 +104,7 @@ bool TaskConsolidateExperience::process(DB::Session *session)
 				}
 			}
 
-			session->commitTransaction();
+			if (!session->commitTransaction()) return false;
 		}
 		bail=false;
 	}

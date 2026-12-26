@@ -20,6 +20,8 @@
 #endif
 #ifdef DBLIBRARY_OCI
 #include "OciServer.h"
+#elif defined(DBLIBRARY_POSTGRESQL)
+#include "PostgresServer.h"
 #endif
 
 using namespace DB;
@@ -219,6 +221,11 @@ Server *Server::create(const char *_dsn, const char *_uid, const char *_pwd, Pro
 			return new OCIServer(_dsn,_uid,_pwd, useMemoryManager);
 #endif
 			
+#ifdef DBLIBRARY_POSTGRESQL
+		case PROTOCOL_POSTGRESQL:
+		case PROTOCOL_DEFAULT:
+			return new PostgresServer(_dsn, _uid, _pwd, useMemoryManager);
+#else
 		case PROTOCOL_DEFAULT:
 			// Create any kind of server we can, prefering ODBCServer
 #ifdef DBLIBRARY_ODBC
@@ -229,6 +236,7 @@ Server *Server::create(const char *_dsn, const char *_uid, const char *_pwd, Pro
 		return new OCIServer(_dsn,_uid,_pwd, useMemoryManager);
 #endif
 
+#endif
 		default:
 			FATAL(true,("Database protocol specified in Server::create() is not available in this build of the library.\n"));
 			return 0;
@@ -248,6 +256,11 @@ Protocol Server::getProtocolByName(const std::string &name)
 #ifdef DBLIBRARY_OCI
 	if (name=="OCI")
 		return PROTOCOL_OCI;
+#endif
+
+#ifdef DBLIBRARY_POSTGRESQL
+	if (name=="POSTGRESQL")
+		return PROTOCOL_POSTGRESQL;
 #endif
 
 	if (name=="DEFAULT")

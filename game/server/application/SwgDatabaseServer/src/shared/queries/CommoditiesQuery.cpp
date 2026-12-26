@@ -328,8 +328,8 @@ bool AuctionLocationsQuerySelect::bindColumns()
 	setColArrayMode(skipSize, ms_fetchBatchSize);
 
 	if (!bindCol(m_data[0].location_id)) return false;
-	if (!bindCol(m_data[0].location_name)) return false;
 	if (!bindCol(m_data[0].owner_id)) return false;
+	if (!bindCol(m_data[0].location_name)) return false;
 	if (!bindCol(m_data[0].sales_tax)) return false;
 	if (!bindCol(m_data[0].sales_tax_bank_id)) return false;
 	if (!bindCol(m_data[0].empty_date)) return false;
@@ -646,20 +646,21 @@ bool MarketAuctionsQuerySelect::bindColumns()
 	size_t skipSize = reinterpret_cast<char*>(&(m_data[1])) - reinterpret_cast<char*>(&(m_data[0]));
 	setColArrayMode(skipSize, ms_fetchBatchSize);
 
-	if (!bindCol(m_data[0].item_id)) return false;
-	if (!bindCol(m_data[0].owner_id)) return false;
 	if (!bindCol(m_data[0].creator_id)) return false;
-	if (!bindCol(m_data[0].location_id)) return false;
 	if (!bindCol(m_data[0].min_bid)) return false;
-	if (!bindCol(m_data[0].buy_now_price)) return false;
 	if (!bindCol(m_data[0].auction_timer)) return false;
-	if (!bindCol(m_data[0].oob)) return false;
+	if (!bindCol(m_data[0].buy_now_price)) return false;
 	if (!bindCol(m_data[0].user_description)) return false;
+	if (!bindCol(m_data[0].oob)) return false;
+	if (!bindCol(m_data[0].location_id)) return false;
+	if (!bindCol(m_data[0].item_id)) return false;
 	if (!bindCol(m_data[0].category)) return false;
-	if (!bindCol(m_data[0].item_name)) return false;
 	if (!bindCol(m_data[0].item_timer)) return false;
+	if (!bindCol(m_data[0].item_name)) return false;
+	if (!bindCol(m_data[0].owner_id)) return false;
 	if (!bindCol(m_data[0].active)) return false;
 	if (!bindCol(m_data[0].item_size)) return false;
+	if (!bindCol(m_data[0].object_template_id)) return false;
 	return true;
 }
 

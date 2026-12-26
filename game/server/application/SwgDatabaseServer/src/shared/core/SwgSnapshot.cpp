@@ -17,6 +17,9 @@
 #include "SwgDatabaseServer/OfflineMoneyCustomPersistStep.h"
 #include "SwgDatabaseServer/PersistableWaypoint.h"
 #include "localizationArchive/StringIdArchive.h"
+#ifdef DBLIBRARY_POSTGRESQL
+#include "serverDatabase/ChunkLocator.h"
+#endif
 #include "serverDatabase/ConfigServerDatabase.h"
 #include "serverDatabase/DatabaseProcess.h"
 #include "serverDatabase/GameServerConnection.h"
@@ -30,6 +33,7 @@
 #include "serverNetworkMessages/UpdateObjectPositionMessage.h"
 #include "serverUtility/MissionLocation.h"
 #include "sharedDebug/Profiler.h"
+#include "sharedDatabaseInterface/DbServer.h"
 #include "sharedFoundation/DynamicVariableList.h"
 #include "sharedFoundation/FormattedString.h"
 #include "sharedFoundation/GameControllerMessage.h"
@@ -95,7 +99,7 @@ bool SwgSnapshot::saveToDB(DB::Session *session) {
         Os::sleep(ConfigServerDatabase::getWriteDelay() * 1000);
     }
 
-    session->setAutoCommitMode(false);
+    if (!session->setAutoCommitMode(false)) return false;
 
     for (auto step = m_customStepList.begin(); step !=m_customStepList.end(); ++step)
     {
@@ -152,9 +156,7 @@ bool SwgSnapshot::saveToDB(DB::Session *session) {
     if (!(Snapshot::saveToDB(session))) { return false; }
 
     // commit/flush to the db
-    session->commitTransaction();
-
-    return true;
+    return session->commitTransaction();
 }
 
 // ----------------------------------------------------------------------
@@ -458,16 +460,33 @@ bool SwgSnapshot::load(DB::Session *session) {
         schema = DatabaseProcess::getInstance().getSchemaQualifier();
     }
 
-    session->setAutoCommitMode(false);
+    if (!session->setAutoCommitMode(false)) return false;
 
     int objectCount = 0;
-    int objectsLocated;
-
-    for (LocatorListType::iterator loc = m_locatorList.begin(); loc != m_locatorList.end(); ++loc) {
-        if (!((*loc)->locateObjects(session, schema, objectsLocated))) {
-            return false;
+#ifdef DBLIBRARY_POSTGRESQL
+    // Only group pure world loads. Mixed loads, explicitly qualified schemas
+    // and per-chunk timing retain the individual locator calls.
+    std::vector<ChunkLocator *> chunks;
+    if (schema.empty() && m_locatorList.size() > 1 && !ConfigServerDatabase::getLogChunkLoading()) {
+        for (ObjectLocator *locator : m_locatorList) {
+            auto *chunk = dynamic_cast<ChunkLocator *>(locator);
+            if (!chunk) {
+                chunks.clear();
+                break;
+            }
+            chunks.push_back(chunk);
         }
-        objectCount += objectsLocated;
+    }
+    if (!chunks.empty()) {
+        if (!ChunkLocator::locateBatch(session, chunks, objectCount)) return false;
+    } else
+#endif
+    {
+        for (ObjectLocator *locator : m_locatorList) {
+            int objectsLocated;
+            if (!locator->locateObjects(session, schema, objectsLocated)) return false;
+            objectCount += objectsLocated;
+        }
     }
     LOG("LoadTimes", ("Snapshot has %i objects", objectCount));
     DEBUG_REPORT_LOG(ConfigServerDatabase::getLogObjectLoading(), ("Objects Located.\n"));
@@ -523,8 +542,7 @@ bool SwgSnapshot::load(DB::Session *session) {
         DEBUG_REPORT_LOG(ConfigServerDatabase::getLogObjectLoading(), ("Load skipped because there were no objects.\n"));
     }
 
-    session->commitTransaction(); // will cause temp tables to be erased
-    return true;
+    return session->commitTransaction(); // clears the temporary object list
 }
 
 // ----------------------------------------------------------------------
@@ -1204,11 +1222,11 @@ void SwgSnapshot::handleBountyHunterTargetMessage(const BountyHunterTargetMessag
 
 void
 SwgSnapshot::getMoneyFromOfflineObject(uint32 replyServer, NetworkId const &sourceObject, int amount, NetworkId const &replyTo, std::string const &successCallback, std::string const &failCallback, std::vector <int8> const &packedDictionary) {
-    // Object might be "offline" but still buffered.  Try to handle it in memory first:
-    if (!m_objectTableBuffer.getMoneyFromOfflineObject(replyServer, sourceObject, amount, replyTo, successCallback, failCallback, packedDictionary)) {
-        // Object is offline.  Handle it in the DB
-        getOfflineMoneyCustomPersistStep()->getMoneyFromOfflineObject(replyServer, sourceObject, amount, replyTo, successCallback, failCallback, packedDictionary);
-    }
+    // Apply pending balance changes first, then debit the complete row
+    // in the same transaction. A partial snapshot may know only cash or
+    // only bank. Reply once, after commit, via the custom step's onComplete.
+    getOfflineMoneyCustomPersistStep()->getMoneyFromOfflineObject(
+        replyServer, sourceObject, amount, replyTo, successCallback, failCallback, packedDictionary);
 }
 
 // ----------------------------------------------------------------------
@@ -1233,40 +1251,36 @@ SwgSnapshot::decodeQuests(NetworkId const &networkId, Archive::ReadIterator &dat
     std::string packedValue;
     Archive::AutoDeltaPackedMap<uint32, PlayerQuestData>::unpack(data, packedValue);
 
-    if (packedValue.length() > ki_chunk_size * ki_num_parts) {
-        // Remove completed quests to save space.  This is a last-ditch effort to save a crash, not a good way to
-        // handle it.
-
-        WARNING(true, ("QuestData:  Object %s had too much quest data to be stored in the database.  Truncating.", networkId.getValueString().c_str()));
-        int charsToRemove = packedValue.length() - ki_chunk_size * ki_num_parts;
-        char const *sourcePos = packedValue.c_str();
-        std::string newPackedValue;
-        bool activeQuest = false;
-        char entry[100];
-        char *entryPos = entry;
-        while (charsToRemove > 0 && *sourcePos != '\0') {
-            *(entryPos++) = *sourcePos;
-
-            if (*sourcePos == ' ') {
-                activeQuest = true;
-            }
-            if (*(sourcePos++) == ':') {
-                if (activeQuest) {
-                    // copy this active quest
-                    *entryPos = '\0';
-                    newPackedValue += entry;
-                    entryPos = entry;
-                    activeQuest = false;
-                } else {
-                    // don't copy this completed quest
-                    charsToRemove -= entryPos - entry;
-                    entryPos = entry;
-                }
-            }
+    size_t const capacity = ki_chunk_size * ki_num_parts;
+    if (packedValue.size() > capacity) {
+        // PlayerQuestData::pack accepts both "id 1:" and "id:" for
+        // a completed, rewarded quest. "id 0:" is still awaiting a
+        // reward. Active quests have four fields and must keep them all.
+        std::string compact;
+        compact.reserve(packedValue.size());
+        size_t start = 0;
+        for (size_t end = packedValue.find(':'); end != std::string::npos; end = packedValue.find(':', start)) {
+            size_t const spacePos = packedValue.find(' ', start);
+            bool const rewarded = spacePos < end && end - spacePos == 2 && packedValue[spacePos + 1] == '1';
+            compact.append(packedValue, start, (rewarded ? spacePos : end) - start);
+            compact += ':';
+            start = end + 1;
         }
-        packedValue = newPackedValue + sourcePos;
-    }
+        compact.append(packedValue, start, std::string::npos);
+        packedValue.swap(compact);
 
+        // If the journal still exceeds the four columns, retain the
+        // existing fatalOnDataError policy. The legacy reader consumes
+        // only complete records, so never persist part of a quest ID.
+        if (packedValue.size() > capacity) {
+            FATAL(DB::Server::getFatalOnDataError(), ("Quest data for %s still exceeds %zu bytes after compaction",
+                networkId.getValueString().c_str(), capacity));
+            size_t const last = packedValue.rfind(':', capacity - 1);
+            LOG("DatabaseError", ("Quest data for %s exceeds %zu bytes after compaction (%zu). Truncating at a record boundary.",
+                networkId.getValueString().c_str(), capacity, packedValue.size()));
+            packedValue.resize(last == std::string::npos ? 0 : last + 1);
+        }
+    }
 
     part1 = std::string(packedValue, 0, ki_chunk_size);
 

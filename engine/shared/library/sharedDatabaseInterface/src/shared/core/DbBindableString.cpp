@@ -12,8 +12,9 @@
 
 std::string DB::BindableStringBase::outputValue() const
 {
-	const std::string quote("\"");
-	return quote + std::string(m_buffer) + quote;
+	if (isNull())
+		return "NULL";
+	return '"' + std::string(m_buffer, static_cast<size_t>(indicator)) + '"';
 }
 
 // ======================================================================

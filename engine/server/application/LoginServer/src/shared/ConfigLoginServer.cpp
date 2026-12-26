@@ -78,7 +78,7 @@ void ConfigLoginServer::install(void)
 	KEY_STRING (databaseUID, "loginserver");
 	KEY_STRING (schemaOwner, "");
 	KEY_STRING (databasePWD, "loginserver");
-	KEY_STRING (databaseProtocol, "OCI");
+	KEY_STRING (databaseProtocol, "DEFAULT");
 	KEY_BOOL (enableQueryProfile,false);
 	KEY_BOOL (verboseQueryMode,false);
 	KEY_BOOL(logWorkerThreads, false);

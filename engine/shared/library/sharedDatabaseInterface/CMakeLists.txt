@@ -4,8 +4,11 @@ project(sharedDatabaseInterface)
 
 include_directories(
 	${CMAKE_CURRENT_SOURCE_DIR}/include/public
-	${CMAKE_CURRENT_SOURCE_DIR}/src_oci
 )
 
 add_subdirectory(src)
-add_subdirectory(src_oci)
+if(SWG_DATABASE STREQUAL "POSTGRESQL")
+    add_subdirectory(src_postgresql)
+else()
+    add_subdirectory(src_oci)
+endif()

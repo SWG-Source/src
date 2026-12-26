@@ -7,6 +7,8 @@
 #include "FirstSharedNetwork.h"
 #include "Address.h"
 #include "sharedNetwork/NetworkHandler.h"
+#include <arpa/inet.h>
+#include <cstdlib>
 #include <net/if.h>
 #include <unistd.h>
 #include <string>
@@ -27,6 +29,15 @@ struct HN
 
 HN::HN()
 {
+	// The installer can identify a local interface even when a DHCP
+	// guest has no DNS record. Keep normal hostname lookup for other runs.
+	char const * const localAddress = std::getenv("SWG_BIND_ADDRESS");
+	struct in_addr address;
+	if (localAddress && inet_pton(AF_INET, localAddress, &address) == 1)
+	{
+		hostName = localAddress;
+		return;
+	}
 	char name[512] = {"\0"};
 	if(gethostname(name, sizeof(name)) == 0)
 	{

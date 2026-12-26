@@ -14,9 +14,7 @@
 
 #include "SwgDatabaseServer/DeleteDemandLoadedContainerQuery.h"
 #include "SwgDatabaseServer/Schema.h"
-#include "serverDatabase/DatabaseProcess.h"
 #include "serverDatabase/GetContentsList.h"
-#include "serverNetworkMessages/GetMoneyFromOfflineObjectMessage.h"
 #include "serverNetworkMessages/UpdateObjectPositionMessage.h"
 #include "sharedDatabaseInterface/DbSession.h"
 #include "sharedLog/Log.h"
@@ -757,58 +755,6 @@ void ObjectTableBuffer::getWorldContainers(std::vector<NetworkId> &containers) c
 		if ((r->second->contained_by.getValue()==NetworkId::cms_invalid) && (r->second->load_contents.getValue()))
 			containers.push_back(r->second->object_id.getValue());
 	}
-}
-
-// ----------------------------------------------------------------------
-
-bool ObjectTableBuffer::getMoneyFromOfflineObject(uint32 replyServer, NetworkId const & sourceObject, int amount, NetworkId const & replyTo, std::string const & successCallback, std::string const & failCallback, std::vector<int8> const & packedDictionary)
-{
-	DBSchema::ObjectBufferRow * const row=findRowByIndex(sourceObject);
-	if (!row)
-		return false;
-
-	// We might have buffered values for bank balance, cash balance, both, or neither
-	// We can only change the ones for which we have a value.
-	bool const definiteBankBalance = !row->bank_balance.isNull();
-	bool const definiteCashBalance = !row->cash_balance.isNull();
-	
-	int const previousBankBalance = definiteBankBalance ? row->bank_balance.getValue() : 0;
-	int const previousCashBalance = definiteCashBalance ? row->cash_balance.getValue() : 0;
-
-	if (previousBankBalance + previousCashBalance < amount)
-	{
-		if (definiteBankBalance && definiteCashBalance)
-		{
-			// send failure message
-			GetMoneyFromOfflineObjectMessage replyMessage(sourceObject, amount, replyTo, successCallback, failCallback, packedDictionary, false);
-			DatabaseProcess::getInstance().sendToGameServer(replyServer, replyMessage);
-		}
-		else
-			return false; // can't be handled in memory, but there's a possibility it could be handled in the DB
-	}
-
-	// Has enough money to handle this in memory
-	
-	int newBankBalance = previousBankBalance - amount;
-	int newCashBalance = previousCashBalance;
-	if (newBankBalance < 0)
-	{
-		int const remainingAmount = -newBankBalance;
-		newBankBalance = 0;
-		newCashBalance -= remainingAmount;
-		DEBUG_FATAL(newCashBalance < 0,("Programmer bug:  newCashBalance ended up negative, which should not be possible.  Indicates bad logic in getMoneyFromOfflineObject()"));
-	}
-
-	if (definiteBankBalance)
-		row->bank_balance=newBankBalance;
-	if (definiteCashBalance)
-		row->cash_balance=newCashBalance;
-
-	// Send success message
-	GetMoneyFromOfflineObjectMessage replyMessage(sourceObject, amount, replyTo, successCallback, failCallback, packedDictionary, true);
-	DatabaseProcess::getInstance().sendToGameServer(replyServer, replyMessage);
-	
-	return true;
 }
 
 // ======================================================================

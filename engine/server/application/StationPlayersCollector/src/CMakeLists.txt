@@ -53,7 +53,7 @@ add_executable(StationPlayersCollector
 target_link_libraries(StationPlayersCollector
     sharedCompression
     sharedDatabaseInterface
-    sharedDatabaseInterface_oci
+    ${SWG_DATABASE_DRIVER}
     sharedDebug
     sharedFile
     sharedFoundation
@@ -68,6 +68,7 @@ target_link_libraries(StationPlayersCollector
     serverNetworkMessages
     serverUtility
     archive
+    localization
     unicode
     ${CMAKE_DL_LIBS}
 )

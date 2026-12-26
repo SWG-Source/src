@@ -356,7 +356,7 @@ LoadMessagesQuery::LoadMessagesQuery(const std::string &schema) :
 
 DB::Query::QueryMode LoadMessagesQuery::getExecutionMode() const
 {
-	if (getProtocol()==DB::PROTOCOL_OCI)
+	if (getProtocol()!=DB::PROTOCOL_ODBC)
 		return (MODE_PLSQL_REFCURSOR);
 	else
 		return (MODE_SQL);
