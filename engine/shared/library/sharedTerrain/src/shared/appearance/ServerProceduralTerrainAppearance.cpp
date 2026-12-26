@@ -535,6 +535,9 @@ void ServerProceduralTerrainAppearance::ServerChunk::create (const ProceduralTer
 				if (ccd_excludeMap->getData (tileOriginX + originOffset, tileOriginZ + originOffset))
 				{
 					_setExcluded(x, z);
+					// Excluded tiles still occupy their slots in both fixed-size lists.
+					indexIndex += 3 * TRIANGLE_INDIRECTION_ARRAY_SIZE;
+					planeIndex += TRIANGLE_INDIRECTION_ARRAY_SIZE;
 					continue;
 				}
 
