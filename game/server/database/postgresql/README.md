@@ -1,6 +1,6 @@
 # PostgreSQL server database
 
-This directory implements the combined game and login schema for server protocol 272. PostgreSQL 14 or newer is required for recursive queries with cycle detection. New installations use PostgreSQL 19 on 64-bit Linux. PostgreSQL 16 remains a compatibility test target. Standalone CMake builds default to Oracle.
+This directory implements the combined game and login schema for server protocol 272. The VM, Docker and integration tests use PostgreSQL 19 on 64-bit Linux. Standalone CMake builds default to Oracle.
 
 See the parent repository for [VM setup and optional migration](../../../../../docs/postgresql/INSTALL.md) or [Docker instructions](../../../../../docker/POSTGRESQL.md).
 
@@ -34,7 +34,7 @@ db_password = @libpq
 cluster_name = swg
 ```
 
-Use a blank `dbip` and a local `PGHOST` socket directory for peer authentication. With `@libpq` the game and Ant use normal libpq authentication, including a private password file. Use the installed major when configuring an older server. Never point a new major at an older data directory. Run `ant swg` from the parent checkout.
+Use a blank `dbip` and a local `PGHOST` socket directory for peer authentication. With `@libpq` the game and Ant use normal libpq authentication, including a private password file. Keep the database and its data directory on the same PostgreSQL major. Run `ant swg` from the parent checkout.
 
 Keep different backends in separate build and config directories. The DB protocol setting in the generated config must agree with the compiled driver. For a C++-only build use `cmake -S src -B build-pg -DSWG_DATABASE=POSTGRESQL -DCMAKE_BUILD_TYPE=RELEASE` followed by `cmake --build build-pg --parallel 4`.
 
@@ -98,7 +98,7 @@ Keep the format view in backups. Never drop it to retry an update, start an old 
 
 ## Integration tests
 
-Run `bash game/server/database/postgresql/tests/run_ci_local.sh` from `src` for the disposable Docker suite. It defaults to PostgreSQL 19. Set `SWG_PG_TEST_IMAGE=postgres:16-bookworm` for the compatibility run. Install Docker, g++ with multilib support, libpq development files, the PostgreSQL client, Python and Perl.
+Run `bash game/server/database/postgresql/tests/run_ci_local.sh` from `src` for the disposable Docker suite. The suite starts a temporary PostgreSQL 19 database. Install Docker, g++ with multilib support, libpq development files, the PostgreSQL client, Python and Perl.
 
 Use a fresh database owned by the test role. The tests reserve real ID blocks and write test fixtures. Never point them at a live database. Run the following from the main checkout with libpq credentials configured.
 
