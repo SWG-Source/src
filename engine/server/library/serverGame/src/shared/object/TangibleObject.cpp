@@ -5091,10 +5091,12 @@ void TangibleObject::handleCMessageTo(const MessageToPayload &message)
 	{
 		Pvp::forceStatusUpdate(*this);
 		// Bounty changes notify the hunter. Refresh the ship visible to the mark as well.
-		if (ServerWorld::isSpaceScene() && asCreatureObject())
+		if (asCreatureObject())
 		{
 			ShipObject * const ship = ShipObject::getContainingShipObject(this);
-			if (ship && ship->getOwnerId() == getNetworkId())
+			if (ship && ship->getOwnerId() == getNetworkId() &&
+				(ServerWorld::isSpaceScene() || (ConfigServerGame::getAtmosphericFlightPvpEnabled() &&
+				 ship->isAtmosphericPlayerShip())))
 			{
 				Pvp::forceStatusUpdate(*ship);
 				std::vector<CreatureObject *> crew;

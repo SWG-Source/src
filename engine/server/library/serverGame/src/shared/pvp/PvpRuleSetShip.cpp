@@ -10,6 +10,7 @@
 #include "serverGame/PvpRuleSetShip.h"
 
 #include "serverGame/AiShipAttackTargetList.h"
+#include "serverGame/ConfigServerGame.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/PvpFactions.h"
 #include "serverGame/PvpInternal.h"
@@ -35,9 +36,16 @@ namespace
 		return owner && ShipObject::getContainingShipObject(owner) == &ship ? owner : nullptr;
 	}
 
+	bool isAtmosphericPvpPair(ShipObject const &actor, ShipObject const &target)
+	{
+		return ConfigServerGame::getAtmosphericFlightPvpEnabled() &&
+			actor.isAtmosphericPlayerShip() && target.isAtmosphericPlayerShip();
+	}
+
 	bool isBountyFight(ShipObject const &actor, ShipObject const &target)
 	{
-		if (!ServerWorld::isSpaceScene() || !actor.isPlayerShip() || !target.isPlayerShip())
+		if (!actor.isPlayerShip() || !target.isPlayerShip() ||
+			(!ServerWorld::isSpaceScene() && !isAtmosphericPvpPair(actor, target)))
 			return false;
 
 		// The Sorosuub Luxury Yacht has script invincibility independent of load immunity.
