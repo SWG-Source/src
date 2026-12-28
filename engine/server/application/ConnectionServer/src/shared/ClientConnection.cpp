@@ -6,6 +6,7 @@
 #include "FirstConnectionServer.h"
 #include <cinttypes>
 #include "ClientConnection.h"
+#include "AccountTimeApi.h"
 
 #include "Archive/ByteStream.h"
 #include "ChatServerConnection.h"
@@ -102,6 +103,7 @@ ClientConnection::ClientConnection(UdpConnectionMT *u, TcpClient *t)
 //-----------------------------------------------------------------------
 
 ClientConnection::~ClientConnection() {
+    AccountTimeApi::cancel(this);
     bool hasBeenKicked = false;
 
     if (ConnectionServer::getClientConnection(m_suid) == this) {
@@ -270,7 +272,7 @@ void ClientConnection::handleGameServerForLoginMessage(uint32 serverId) {
 void ClientConnection::handleClientIdMessage(const ClientIdMsg& msg)
 {
 	//Only check clients that have not been validated.
-	if (m_hasBeenValidated)
+	if (m_hasBeenValidated || m_sessionValidated || AccountTimeApi::pending(this))
 		return;
 
 	DEBUG_FATAL(m_hasSelectedCharacter, ("Trying to validate a client who already has a character selected.\n"));
@@ -340,7 +342,21 @@ void ClientConnection::handleClientIdMessage(const ClientIdMsg& msg)
 			// the LoginServer derives station ids from account names; deriving it
 			// again here could disagree (a different build or hash rule) and log
 			// the player into a different account.
-			onValidateClient(m_suid, m_accountName, m_isSecure, nullptr, ConfigConnectionServer::getDefaultGameFeatures(), ConfigConnectionServer::getDefaultSubscriptionFeatures(), 0, 0, 0, 0, ConfigConnectionServer::getFakeBuddyPoints());
+			auto complete = [this](bool ok, AccountTimeApi::Days days)
+			{
+				if (!ok)
+				{
+					ConnectionServer::dropClient(this, "Account time lookup failed");
+					return;
+				}
+				onValidateClient(m_suid, m_accountName, m_isSecure, nullptr,
+					ConfigConnectionServer::getDefaultGameFeatures(), ConfigConnectionServer::getDefaultSubscriptionFeatures(),
+					days[0], days[1], days[2], days[3], ConfigConnectionServer::getFakeBuddyPoints());
+			};
+			if (!AccountTimeApi::enabled())
+				complete(true, {});
+			else if (!AccountTimeApi::lookup(this, m_suid, m_accountName, complete))
+				complete(false, {});
 		}
 	}
 	else
@@ -452,6 +468,7 @@ ClientConnection::onIdValidated(bool canLogin, bool canCreateRegularCharacter, b
 //-----------------------------------------------------------------------
 
 void ClientConnection::onConnectionClosed() {
+    AccountTimeApi::cancel(this);
     ServerConnection::onConnectionClosed();
     static MessageConnectionCallback m("ClientConnectionClosed");
     emitMessage(m);

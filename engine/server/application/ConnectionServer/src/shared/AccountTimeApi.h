@@ -1,0 +1,19 @@
+#pragma once
+
+#include <array>
+#include <functional>
+#include <string>
+
+// Driven exclusively by the ConnectionServer event loop. Owners cancel pending
+// lookups before destruction. Login notifications hold no client references.
+namespace AccountTimeApi
+{
+    using Days = std::array<unsigned int, 4>;
+    using Callback = std::function<void(bool, Days)>;
+    bool enabled();
+    bool pending(void const *owner);
+    void cancel(void const *owner);
+    bool lookup(void const *owner, unsigned int station, std::string const &login, Callback callback);
+    bool notifyLogin(unsigned int station);
+    void update();
+}

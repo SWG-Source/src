@@ -10,6 +10,7 @@
 #include "CentralConnection.h"
 #include "ChatServerConnection.h"
 #include "ClientConnection.h"
+#include "AccountTimeApi.h"
 #include "ConfigConnectionServer.h"
 #include "ConnectionServerMetricsData.h"
 #include "CustomerServiceConnection.h"
@@ -316,6 +317,13 @@ ConnectionServer::addNewClient(ClientConnection *cconn, const NetworkId &oid, Ga
     LOG(loginTrace, ("NewClient(%d, %s, %s)", cconn->getSUID(), oid.getValueString().c_str(), cconn->getAccountName().c_str()));
     NewClient m(oid, cconn->getAccountName(), cconn->getRemoteAddress(), cconn->getIsSecure(), false, cconn->getSUID(), nullptr, cconn->getGameFeatures(), cconn->getSubscriptionFeatures(), cconn->getEntitlementTotalTime(), cconn->getEntitlementEntitledTime(), cconn->getEntitlementTotalTimeSinceLastLogin(), cconn->getEntitlementEntitledTimeSinceLastLogin(), cconn->getBuddyPoints(), cconn->getConsumedRewardEvents(), cconn->getClaimedRewardItems(), cconn->isUsingAdminLogin(), cconn->getCanSkipTutorial(), sendToStarport);
     gconn->send(m, true);
+    // This is the initial gameplay handoff, after validation and duplicate checks.
+    if (!cconn->getHasBeenSentToGameServer() && !cconn->isUsingAdminLogin() &&
+        !ConfigConnectionServer::getValidateStationKey() && AccountTimeApi::enabled())
+    {
+        bool const queued = AccountTimeApi::notifyLogin(cconn->getSUID());
+        WARNING(!queued, ("Failed to queue gameplay login for station %u", cconn->getSUID()));
+    }
     //@todo move this to ClientConnection.cpp
 }
 
@@ -961,6 +969,7 @@ void ConnectionServer::run(void) {
  * Invoked every frame to do whatever updates are needed
  */
 void ConnectionServer::update() {
+    AccountTimeApi::update();
     if (centralConnection) {
         static Timer t(5.0f);
         if (t.updateZero(Clock::frameTime())) {

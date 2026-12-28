@@ -7,6 +7,8 @@ set(SHARED_SOURCES
     shared/CentralConnection.h
     shared/ChatServerConnection.cpp
     shared/ChatServerConnection.h
+    shared/AccountTimeApi.cpp
+    shared/AccountTimeApi.h
     shared/ClientConnection.cpp
     shared/ClientConnection.h
     shared/Client.cpp

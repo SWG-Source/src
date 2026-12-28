@@ -1,0 +1,178 @@
+#include "AccountTimeApi.h"
+
+#include <curl/curl.h>
+#include <cstdlib>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <utility>
+
+namespace
+{
+    struct Request
+    {
+        CURL *easy = curl_easy_init();
+        curl_slist *headers = nullptr;
+        void const *owner = nullptr;
+        AccountTimeApi::Callback callback;
+        std::string response;
+
+        ~Request()
+        {
+            if (easy) curl_easy_cleanup(easy);
+            curl_slist_free_all(headers);
+        }
+
+        bool add(std::string const &header)
+        {
+            auto *next = curl_slist_append(headers, header.c_str());
+            if (!next) return false;
+            headers = next;
+            return true;
+        }
+    };
+
+    struct Queue
+    {
+        CURLM *multi = curl_multi_init();
+        std::map<CURL *, std::unique_ptr<Request>> requests;
+        ~Queue()
+        {
+            for (auto const &item : requests)
+                curl_multi_remove_handle(multi, item.first);
+            if (multi) curl_multi_cleanup(multi);
+        }
+    };
+
+    Queue &queue()
+    {
+        static Queue instance;
+        return instance;
+    }
+
+    size_t receive(char *data, size_t size, size_t count, void *handle)
+    {
+        auto &body = static_cast<Request *>(handle)->response;
+        size_t const length = size * count;
+        if (length > 128 - body.size()) return 0;
+        body.append(data, length);
+        return length;
+    }
+
+    bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback)
+    {
+        auto const *base = std::getenv("SWG_ACCOUNT_TIME_URL");
+        auto const *key = std::getenv("SWG_ACCOUNT_GAME_KEY");
+        auto const *galaxy = std::getenv("SWG_ACCOUNT_GALAXY");
+        if (!base || !key || !galaxy || !*galaxy || std::string(key).size() < 32 ||
+            std::string(key).find_first_of("\r\n") != std::string::npos ||
+            std::string(galaxy).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+            return false;
+        std::string const origin(base);
+        if (origin.compare(0, 8, "https://") != 0 && origin.compare(0, 7, "http://") != 0)
+            return false;
+        auto &q = queue();
+        if (!q.multi || q.requests.size() >= 128) return false;
+        auto request = std::make_unique<Request>();
+        CURL *easy = request->easy;
+        if (!easy || !request->add(std::string("Authorization: Bearer ") + key) ||
+            !request->add("Accept: text/plain")) return false;
+        if (owner && (login.empty() || login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
+            !request->add("X-SWG-Login: " + login))) return false;
+        request->owner = owner;
+        request->callback = std::move(callback);
+        std::string const url = origin + "/api/v1/game/" + galaxy + "/accounts/" +
+            std::to_string(station) + (owner ? "/time" : "/gameplay-login");
+        if (curl_easy_setopt(easy, CURLOPT_URL, url.c_str()) ||
+            curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request->headers) ||
+            curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||
+            curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, 1000L) ||
+            curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 3000L) ||
+            curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive) ||
+            curl_easy_setopt(easy, CURLOPT_WRITEDATA, request.get()) ||
+            (!owner && curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "")) ||
+            curl_multi_add_handle(q.multi, easy) != CURLM_OK) return false;
+        q.requests.emplace(easy, std::move(request));
+        return true;
+    }
+}
+
+bool AccountTimeApi::enabled()
+{
+    return std::getenv("SWG_ACCOUNT_TIME_URL") != nullptr;
+}
+
+bool AccountTimeApi::pending(void const *owner)
+{
+    if (!enabled()) return false;
+    for (auto const &item : queue().requests)
+        if (item.second->owner == owner) return true;
+    return false;
+}
+
+void AccountTimeApi::cancel(void const *owner)
+{
+    if (!enabled()) return;
+    auto &q = queue();
+    for (auto &item : q.requests)
+        if (item.second->owner == owner)
+        {
+            curl_multi_remove_handle(q.multi, item.first);
+            q.requests.erase(item.first);
+            return;
+        }
+}
+
+bool AccountTimeApi::lookup(void const *owner, unsigned int station, std::string const &login, Callback callback)
+{
+    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback));
+}
+
+bool AccountTimeApi::notifyLogin(unsigned int station)
+{
+    return submit(nullptr, station, "", {});
+}
+
+void AccountTimeApi::update()
+{
+    if (!enabled()) return;
+    auto &q = queue();
+    if (q.requests.empty()) return;
+    int running = 0;
+    if (curl_multi_perform(q.multi, &running) != CURLM_OK)
+    {
+        auto failed = std::move(q.requests);
+        for (auto &item : failed)
+        {
+            curl_multi_remove_handle(q.multi, item.first);
+            if (item.second->callback) item.second->callback(false, {});
+        }
+        return;
+    }
+    int remaining = 0;
+    while (auto *message = curl_multi_info_read(q.multi, &remaining))
+    {
+        if (message->msg != CURLMSG_DONE) continue;
+        auto *easy = message->easy_handle;
+        auto request = std::move(q.requests.at(easy));
+        q.requests.erase(easy);
+        long status = 0;
+        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status);
+        auto const messageResult = message->data.result;
+        bool ok = messageResult == CURLE_OK && status == 200;
+        curl_multi_remove_handle(q.multi, easy);
+        if (!request->callback)
+        {
+            if (status != 204 || messageResult != CURLE_OK)
+                std::fprintf(stderr, "Account time login notification failed (HTTP %ld)\n", status);
+            continue;
+        }
+        Days days{};
+        std::istringstream body(request->response);
+        for (auto &d : days)
+            if (!(body >> d) || d > 4000000) ok = false;
+        body >> std::ws;
+        request->callback(ok && body.eof(), days);
+    }
+}
