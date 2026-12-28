@@ -17,6 +17,9 @@
 #include "serverGame/GuildObject.h"
 #include "serverGame/GuildStringParser.h"
 #include "serverGame/ServerUniverse.h"
+#include "serverGame/ServerWorld.h"
+#include "serverGame/ShipObject.h"
+#include "sharedFoundation/DynamicVariableList.h"
 #include "serverScript/ScriptParameters.h"
 #include "serverUtility/ServerClock.h"
 #include "sharedFoundation/CalendarTime.h"
@@ -1113,6 +1116,32 @@ void GuildInterface::removeGuildEnemy(int guildId, int enemyId)
 
 void GuildInterface::updateGuildWarKillTracking(CreatureObject const &killer, CreatureObject const &victim)
 {
+	// Ship-to-ship reports arrive before crew recovery. Only the participating pilot
+	// or the owner aboard an interior ship can earn a war kill. Mixed kills are separate.
+	ShipObject const * const attacking = ShipObject::getContainingShipObject(&killer);
+	ShipObject const * const defending = ShipObject::getContainingShipObject(&victim);
+	if (attacking && defending)
+	{
+		int const now = static_cast<int>(::time(nullptr));
+		auto eligible = [now](ShipObject const &ship, CreatureObject const &participant)
+		{
+			int id = 0, enabled = 0, ready = 0;
+			return ship.isPlayerShip() &&
+				(ship.getPortalProperty() ? ship.getOwnerId() == participant.getNetworkId() : ship.getPilot() == &participant) &&
+				participant.getObjVars().getItem("guild.space.id", id) && id > 0 && id == participant.getGuildId() &&
+				participant.getObjVars().getItem("guild.space.warEnabled", enabled) && enabled == 1 &&
+				participant.getObjVars().getItem("guild.space.warReadyAt", ready) && ready <= now;
+		};
+		if (attacking != defending && killer.getGuildId() != victim.getGuildId() &&
+			(ServerWorld::isSpaceScene() || (ConfigServerGame::getAtmosphericFlightPvpEnabled() &&
+			 attacking->isAtmosphericPlayerShip() && defending->isAtmosphericPlayerShip())) &&
+			eligible(*attacking, killer) && eligible(*defending, victim) &&
+			hasDeclaredWarAgainst(killer.getGuildId(), victim.getGuildId()) &&
+			hasDeclaredWarAgainst(victim.getGuildId(), killer.getGuildId()))
+			ServerUniverse::getInstance().getMasterGuildObject()->modifyGuildWarKillTracking(killer.getGuildId(), victim.getGuildId(), 1, now);
+		return;
+	}
+
 	if (killer.getGuildId()
 	 && victim.getGuildId()
 	 && killer.getGuildWarEnabled()

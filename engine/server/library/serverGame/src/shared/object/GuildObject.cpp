@@ -17,6 +17,7 @@
 #include "serverGame/GuildController.h"
 #include "serverGame/GuildInterface.h"
 #include "serverGame/GuildStringParser.h"
+#include "serverGame/MessageToQueue.h"
 #include "serverGame/PlanetObject.h"
 #include "serverGame/PlayerCreatureController.h"
 #include "serverGame/PlayerObject.h"
@@ -2438,9 +2439,35 @@ void GuildObject::onGuildEnemiesChanged()
 
 // ----------------------------------------------------------------------
 
+namespace
+{
+	// Schedule on the local authority after the roster delta has been applied.
+	// A space exclusive membership change can affect every member of this guild.
+	void refreshSpaceGuildPvp(std::pair<int, NetworkId> const &key, int changedPermissions)
+	{
+		auto queueRefresh = [](ServerObject *object)
+		{
+			if (object && object->isAuthoritative() && object->isInitialized() && object->isPlayerControlled())
+				MessageToQueue::sendMessageToJava(object->getNetworkId(), "refreshSpaceGuildPvp", std::vector<int8>(), 0, false);
+		};
+		queueRefresh(ServerWorld::findObjectByNetworkId(key.second));
+		if (changedPermissions & (1 << 24)) // guild.GUILD_PERMISSION_SPACE_WAR_INCLUSION
+		{
+			std::vector<ServerObject *> online;
+			GameServer::getInstance().getObjectsWithClients(online);
+			for (ServerObject *object : online)
+			{
+				CreatureObject *member = object->asCreatureObject();
+				if (member && member->getGuildId() == key.first && member->getNetworkId() != key.second)
+					queueRefresh(member);
+			}
+		}
+	}
+}
+
 void GuildObject::onMembersInfoErase(std::pair<int, NetworkId> const & key, GuildMemberInfo const & value)
 {
-	UNREF(value);
+	refreshSpaceGuildPvp(key, value.m_permissions);
 
 	// member has been removed from a guild, so need to update CreatureObject
 	ServerObject * const member = ServerWorld::findObjectByNetworkId(key.second);
@@ -2458,6 +2485,7 @@ void GuildObject::onMembersInfoErase(std::pair<int, NetworkId> const & key, Guil
 
 void GuildObject::onMembersInfoInsert(std::pair<int, NetworkId> const & key, GuildMemberInfo const & value)
 {
+	refreshSpaceGuildPvp(key, value.m_permissions);
 	// member has been added to a guild, so need to update CreatureObject
 	ServerObject * const member = ServerWorld::findObjectByNetworkId(key.second);
 	if (member)
@@ -2474,7 +2502,9 @@ void GuildObject::onMembersInfoInsert(std::pair<int, NetworkId> const & key, Gui
 
 void GuildObject::onMembersInfoSet(std::pair<int, NetworkId> const & key, GuildMemberInfo const & oldValue, GuildMemberInfo const & newValue)
 {
-	UNREF(oldValue);
+	int const changed = oldValue.m_permissions ^ newValue.m_permissions;
+	if ((changed & (GuildInterface::Member | (1 << 24) | (1 << 25))) || oldValue.m_rank != newValue.m_rank)
+		refreshSpaceGuildPvp(key, changed);
 
 	// member has been added to a guild, so need to update CreatureObject
 	ServerObject * const member = ServerWorld::findObjectByNetworkId(key.second);
