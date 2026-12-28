@@ -11,11 +11,13 @@
 // ======================================================================
 
 #include "StringId.h"
+#include "AccountTime.h"
 #include "sharedFoundation/StationId.h"
 
 // ======================================================================
 
 class AdjustAccountFeatureIdResponse;
+class Client;
 class CreatureObject;
 class NetworkId;
 class ServerObject;
@@ -27,6 +29,8 @@ class VeteranRewardManager
   public:
 	static void install();
 
+	static AccountTime::Days getAccountTime(Client const & client);
+	static bool hasTimeOverride();
 	static void setOverrideAccountAge(int accountAge);
 	
 	static bool claimRewards(CreatureObject const & playerCreature, std::string const & rewardEventName, std::string const & rewardItem, std::string * debugMessage);

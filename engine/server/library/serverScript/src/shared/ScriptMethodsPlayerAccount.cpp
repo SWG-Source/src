@@ -10,6 +10,7 @@
 
 #include "serverGame/Chat.h"
 #include "serverGame/ConfigServerGame.h"
+#include "serverGame/VeteranRewardManager.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/GameServer.h"
@@ -279,17 +280,12 @@ jobject JNICALL ScriptMethodsPlayerAccountNamespace::getAccountTimeData(JNIEnv *
 	if (client == nullptr)
 		return 0;
 
-	// get the values that came from Platform
-	int total_time = static_cast<int>(client->getEntitlementTotalTime());
-	int entitled_time = static_cast<int>(client->getEntitlementEntitledTime());
-	int login_time = static_cast<int>(client->getEntitlementTotalTimeSinceLastLogin());
-	int entitled_login_time = static_cast<int>(client->getEntitlementEntitledTimeSinceLastLogin());
-
-	// override with any global configuration specified values
-	int temp = ConfigServerGame::getMinEntitledTime();
-
-	if ((temp >= 0) && (temp > entitled_time))
-		entitled_time = temp;
+	AccountTime::Days const age = VeteranRewardManager::getAccountTime(*client);
+	int total_time = static_cast<int>(age.account);
+	int entitled_time = static_cast<int>(age.entitled);
+	int login_time = static_cast<int>(age.sinceLogin);
+	int entitled_login_time = static_cast<int>(age.entitledSinceLogin);
+	int temp = 0;
 
 	// override with any manually created test values on the creature
 	if (creature->getObjVars().getItem("_testVeteran.total_time", temp))
@@ -307,7 +303,7 @@ jobject JNICALL ScriptMethodsPlayerAccountNamespace::getAccountTimeData(JNIEnv *
 	// don't return any information if all the values are 0 because it
 	// indicates that Platform does not have the information available
 	// at this time; we'll try again the next time the player logs in.
-	if ((total_time == 0) && (entitled_time == 0) && (login_time == 0) && (entitled_login_time == 0))
+	if (!VeteranRewardManager::hasTimeOverride() && (total_time == 0) && (entitled_time == 0) && (login_time == 0) && (entitled_login_time == 0))
 		return 0;
 
 	LocalRefPtr dictionary = createNewObject(JavaLibrary::getClsDictionary(), JavaLibrary::getMidDictionary());

@@ -15,6 +15,7 @@
 #include "serverGame/CityInfo.h"
 #include "serverGame/CityInterface.h"
 #include "serverGame/ConfigServerGame.h"
+#include "serverGame/VeteranRewardManager.h"
 #include "serverGame/ContainerInterface.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/DestroyMessageManager.h"
@@ -8987,7 +8988,7 @@ void PlayerObjectNamespace::checkAndSetAccountAgeTitle(PlayerObject & player)
 	if (c->isUsingAdminLogin())
 		return;
 
-	unsigned int const ageInYears = c->getEntitlementEntitledTime() / 365u;
+	unsigned int const ageInYears = VeteranRewardManager::getAccountTime(*c).titleYears();
 
 	// go through all possible account age titles and verify that the appropriate one is set and the others are unset
 	for (size_t i = 0, size = s_vectorAccountAgeTitle.size(); i < size; ++i)

@@ -26,7 +26,7 @@ static const CommandParser::CmdInfo cmds[] =
 	{"getRewardInfo",       1,"<player oid>","Get the reward status of a player."},
 	{"claimReward",         3,"<player oid> <event tag> <reward item tag>","For testing, claim a reward using the specified event."},
 	{"launchBrowser",       1,"<url>","Test launching a web browser."},
-	{"setOverrideAccountAge",1,"<age>","For testing, set all accounts as being the speficied age (in days)"},
+	{"setOverrideAccountAge",1,"<days|clear>","Set both test ages in days, or clear the runtime override"},
 	{"",                    0, "", ""} // this must be last
 };
 
@@ -103,12 +103,15 @@ bool ConsoleCommandParserVeteran::performParsing (const NetworkId & userId, cons
 			output += "\n";
 
 			// Criteria used for granting rewards:
-			unsigned int const entitledTime = client->getEntitlementEntitledTime();
+			AccountTime::Days const age = VeteranRewardManager::getAccountTime(*client);
 			uint32 const gameFeatures = client->getGameFeatures();
 			bool const adminLogin = client->isUsingAdminLogin();
 			char buffer[256];
-			snprintf(buffer,sizeof(buffer),"Entitled time:  %u\nGame features:  %u\nUsing admin login:  %s\n",
-					 entitledTime, gameFeatures, adminLogin ? "true" : "false");
+			snprintf(buffer,sizeof(buffer),"Raw account/entitled days: %u/%u\nEffective account/entitled days: %u/%u\n"
+					 "Fixed or debug override: %s\nTrigger all: %s\nGame features:  %u\nUsing admin login:  %s\n",
+					 client->getEntitlementTotalTime(), client->getEntitlementEntitledTime(), age.account, age.entitled,
+					 VeteranRewardManager::hasTimeOverride() ? "yes" : "no",
+					 ConfigServerGame::getVeteranDebugTriggerAll() ? "yes" : "no", gameFeatures, adminLogin ? "true" : "false");
 			buffer[sizeof(buffer)-1]='\0';
 			output += buffer;
 
@@ -153,8 +156,9 @@ bool ConsoleCommandParserVeteran::performParsing (const NetworkId & userId, cons
 	{
 		if (ConfigServerGame::getVeteranDebugEnableOverrideAccountAge())
 		{
-			int32 age = 0;
-			if (!parseArg(argv[1], age))
+			int age = -1;
+			std::string const value = Unicode::wideToNarrow(argv[1]);
+			if (value != "clear" && !AccountTime::parseDays(value.c_str(), age))
 			{
 				result += getErrorMessage(argv[0], ERR_INVALID_ARGUMENTS);
 				return true;

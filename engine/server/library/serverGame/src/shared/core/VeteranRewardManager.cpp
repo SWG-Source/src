@@ -33,6 +33,7 @@
 #include "serverScript/ScriptParameters.h"
 #include "Session/CommonAPI/CommonAPI.h"
 #include "sharedFoundation/CalendarTime.h"
+#include "sharedFoundation/ConfigFile.h"
 #include "sharedFoundation/ConstCharCrcString.h"
 #include "sharedFoundation/CrcLowerString.h"
 #include "sharedFoundation/ExitChain.h"
@@ -160,7 +161,16 @@ namespace VeteranRewardManagerNamespace
 	CanTradeInRewardStaticItemType ms_canTradeInRewardStaticItem;
 	CanTradeInRewardFeatureIdType ms_canTradeInRewardFeatureId;
 	FeatureIdBlockedBySubscriptionBitMap ms_featureIdBlockedBySubscriptionBits;
-	int ms_overrideAccountAge=0;
+	AccountTime::Policy ms_timePolicy = {-1, -1, -1};
+
+	int readFixedDays(char const * key)
+	{
+		char const * value = ConfigFile::getKeyString("GameServer", key, nullptr);
+		int days = -1;
+		if (value && !AccountTime::parseDays(value, days))
+			FATAL(true, ("Invalid [GameServer] %s: expected nonnegative days or omit the setting", key));
+		return days;
+	}
 
 	RewardEvent * getRewardEventByName(std::string const & eventName);
 	RewardItem  * getRewardItemByName(std::string const & itemName);
@@ -177,6 +187,10 @@ void VeteranRewardManager::install()
 {
 	DEBUG_FATAL(ms_installed,("Programmer bug:  VeteranRewardManager::install() called twice"));
 	ms_installed = true;
+	ms_timePolicy.fixedAccount = readFixedDays("veteranAccountAgeDays");
+	ms_timePolicy.fixedEntitled = readFixedDays("veteranEntitledDays");
+	ms_timePolicy.debugDays = -1;
+	WARNING(ConfigServerGame::getVeteranDebugTriggerAll(), ("veteranDebugTriggerAll bypasses veteran eligibility checks"));
 	ExitChain::add(VeteranRewardManager::remove, "VeteranRewardManager::remove");
 
 	if (ConfigServerGame::getEnableNewVeteranRewards())
@@ -1514,10 +1528,23 @@ std::vector<std::string> VeteranRewardManagerNamespace::buildVectorFromString(st
 
 // ----------------------------------------------------------------------
 
+AccountTime::Days VeteranRewardManager::getAccountTime(Client const & client)
+{
+	AccountTime::Days const raw = {client.getEntitlementTotalTime(), client.getEntitlementEntitledTime(),
+		client.getEntitlementTotalTimeSinceLastLogin(), client.getEntitlementEntitledTimeSinceLastLogin()};
+	return ms_timePolicy.resolve(raw, ConfigServerGame::getMinEntitledTime(),
+		client.getBuddyPoints(), ConfigServerGame::getBuddyPointTimeBonus());
+}
+
+bool VeteranRewardManager::hasTimeOverride()
+{
+	return ms_timePolicy.hasOverride();
+}
+
 void VeteranRewardManager::setOverrideAccountAge(int accountAge)
 {
 	if (ConfigServerGame::getVeteranDebugEnableOverrideAccountAge())
-		ms_overrideAccountAge=accountAge;
+		ms_timePolicy.debugDays = accountAge >= 0 ? accountAge : -1;
 }
 
 // ----------------------------------------------------------------------
@@ -1825,17 +1852,12 @@ bool RewardEvent::hasPlayerTriggered(CreatureObject const & playerCreature) cons
 	if (ConfigServerGame::getVeteranDebugTriggerAll())
 		return true;
 
-	unsigned int entitledTime = client->getEntitlementEntitledTime();
+	AccountTime::Days const age = VeteranRewardManager::getAccountTime(*client);
 	uint32 const gameFeatures = client->getGameFeatures();
 	int const buddyPoints = client->getBuddyPoints();
 	PlayerObject const * const playerObject = PlayerCreatureController::getPlayerObject(&playerCreature);
 	int const characterAge = playerObject ? playerObject->getAgeInDays() : 0;
 	uint32 const subscriptionFeatures = client->getSubscriptionFeatures();
-
-	entitledTime += static_cast<unsigned int>(static_cast<float>(buddyPoints) * ConfigServerGame::getBuddyPointTimeBonus());
-
-	if (ms_overrideAccountAge!=0)
-		entitledTime = ms_overrideAccountAge;
 
 	if (m_startDate != 0 || m_endDate != 0)
 	{
@@ -1845,7 +1867,7 @@ bool RewardEvent::hasPlayerTriggered(CreatureObject const & playerCreature) cons
 			return false;
 	}
 	
-	bool result = ((entitledTime >= m_minAccountAge) &&
+	bool result = (age.meetsMinimum(m_minAccountAge) &&
 			(characterAge >= m_minCharacterAge) &&
 			((gameFeatures & m_accountFlags) == m_accountFlags) &&
 			(buddyPoints >= m_minBuddyPoints));
