@@ -929,6 +929,9 @@ bool GameServer::syncEndgameStage(Client const * entering)
 		}
 	}
 
+	if (scene == "endor" && stage)
+		ServerBuildoutManager::retryEndorStarts(stage == 2);
+
 	if (changed || entering)
 	{
 		GenericValueTypeMessage<std::pair<std::string, int> > const message("EndgameStage", std::make_pair(scene, stage));

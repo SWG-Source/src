@@ -41,6 +41,7 @@
 #include "UnicodeUtils.h"
 #include <algorithm>
 #include <cinttypes>
+#include <set>
 
 // ======================================================================
 
@@ -103,6 +104,7 @@ namespace ServerBuildoutManagerNamespace
 	bool s_installed = false;
 	std::vector<AreaInfo> s_areas;
 	ServerEventMap s_eventObjects;
+	std::set<std::string> s_pendingEndorStarts;
 	// ----------------------------------------------------------------------
 
 	void remove();
@@ -387,6 +389,7 @@ void ServerBuildoutManagerNamespace::remove()
 	s_areas.clear();
 	s_installed = false;
 	s_eventObjects.clear();
+	s_pendingEndorStarts.clear();
 }
 
 // ----------------------------------------------------------------------
@@ -1226,6 +1229,19 @@ bool ServerBuildoutManager::hasUnloadingEventObjects(std::string const & eventNa
 
 // ----------------------------------------------------------------------
 
+void ServerBuildoutManager::retryEndorStarts(bool restartStage)
+{
+	if (s_pendingEndorStarts.empty())
+		return;
+
+	if (s_pendingEndorStarts.count("endgame"))
+		onEventStarted("endgame");
+	if (restartStage && s_pendingEndorStarts.count("eow_restart_layout"))
+		onEventStarted("eow_restart_layout");
+}
+
+// ----------------------------------------------------------------------
+
 void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 {
 	if (s_eventObjects.empty())
@@ -1235,6 +1251,18 @@ void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 
 	if (iter == s_eventObjects.end())
 		return; // Perhaps we should print a warning here? Would we ever have an event with no server side event objects?
+
+	// An immediate replay can still find the last fort's IDs in the registry.
+	// Defer the whole group so a new cell never attaches to a retiring building.
+	if (ServerWorld::getSceneId() == "endor" && (eventName == "endgame" || eventName == "eow_restart_layout"))
+	{
+		if (hasUnloadingEventObjects(eventName))
+		{
+			s_pendingEndorStarts.insert(eventName);
+			return;
+		}
+		s_pendingEndorStarts.erase(eventName);
+	}
 
 	std::list< ServerEventAreaInfo >* eventList = &(*iter).second;
 
@@ -1477,6 +1505,7 @@ void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 
 void ServerBuildoutManager::onEventStopped(std::string const & eventName)
 {
+	s_pendingEndorStarts.erase(eventName);
 	if (s_eventObjects.empty())
 		return;
 

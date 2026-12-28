@@ -25,6 +25,7 @@ public:
 	static void destroyPersistedDuplicates();
 	static void editBuildoutArea(std::string const &areaName);
 	static bool hasUnloadingEventObjects(std::string const & eventName);
+	static void retryEndorStarts(bool restartStage);
 	static void onEventStarted(std::string const & eventName);
 	static void onEventStopped(std::string const & eventName);
 };
