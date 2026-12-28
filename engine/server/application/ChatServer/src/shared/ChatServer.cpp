@@ -185,6 +185,20 @@ std::string toLower(const std::string & source)
 
 //-----------------------------------------------------------------------
 
+namespace
+{
+	bool isGuildWarRoom(std::string const &path)
+	{
+		std::string const name = toLower(path);
+		static std::string const prefix = toLower(std::string("SWG.") + ConfigChatServer::getClusterName() + ".guild.");
+		if (name.compare(0, prefix.size(), prefix) != 0)
+			return false;
+
+		size_t const end = name.find_first_not_of("0123456789", prefix.size());
+		return end != std::string::npos && end > prefix.size() && name.substr(end) == ".guildwar";
+	}
+}
+
 std::string toUpper(const std::string & source)
 {
 	std::string upper;
@@ -1091,6 +1105,10 @@ void ChatServer::createRoom(const NetworkId & id, const unsigned int sequence, c
 	if(roomName.empty())
 		return;
 
+	// Only the game server creates these private, per-guild rooms.
+	if (isGuildWarRoom(roomName) && (id != NetworkId::cms_invalid || isPublic))
+		return;
+
 	if(roomName.find("..") != std::string::npos ||
 		roomName.find(" ") != std::string::npos ||
 		roomName[0] == '.')
@@ -1406,6 +1424,15 @@ void ChatServer::enterRoom(const NetworkId & id, const unsigned int sequence, co
 
 	if(avatar && room)
 	{
+		// A saved invitation must not restore membership after a guild change.
+		if (isGuildWarRoom(room->getRoomData().path))
+		{
+			ChatAvatarId avatarId;
+			makeAvatarId(*avatar, avatarId);
+			ChatOnEnteredRoom fail(sequence, CHATRESULT_ROOM_PRIVATEROOM, roomId, avatarId);
+			sendToClient(id, fail);
+			return;
+		}
 		unsigned track = instance().chatInterface->RequestEnterRoom(avatar, room->getAddress(), (void *)sequence);
 		instance().pendingRequests[track] = id;
 	}
@@ -1426,6 +1453,10 @@ void ChatServer::enterRoom(const ChatAvatarId & id, const std::string & roomName
 	const ChatAvatar *avatar = getAvatarByNetworkId(getNetworkIdByAvatarId(id));
 	if (room && avatar)
 	{
+		// This overload receives the game server's roster-driven join. Invite
+		// here so a pending join also succeeds after asynchronous room creation.
+		if (isGuildWarRoom(roomName))
+			invite(NetworkId::cms_invalid, id, roomName);
 		instance().chatInterface->RequestEnterRoom(avatar, room->getAddress(), nullptr);
 	}
 	else
@@ -1473,6 +1504,14 @@ void ChatServer::enterRoom(const NetworkId & id, const unsigned int sequence, co
 		const ChatServerRoomOwner *roomOwner = instance().chatInterface->getRoomOwner(roomName);
 		if (roomOwner)
 		{
+			if (isGuildWarRoom(roomOwner->getRoomData().path))
+			{
+				ChatAvatarId avatarId;
+				makeAvatarId(*avatar, avatarId);
+				ChatOnEnteredRoom fail(sequence, CHATRESULT_ROOM_PRIVATEROOM, roomOwner->getRoomData().id, avatarId);
+				sendToClient(id, fail);
+				return;
+			}
 			// We can now get a room ID	
 			roomId = roomOwner->getRoomData().id;
 
@@ -1881,6 +1920,8 @@ void ChatServer::removeAvatarFromRoom(const NetworkId & id, const ChatAvatarId &
 void ChatServer::removeAvatarFromRoom(const ChatAvatarId & avatarName, const std::string & roomName)
 {
 	canonicalizeAvatarId(avatarName);
+	if (isGuildWarRoom(roomName))
+		s_pendingEntersByName.erase(std::make_pair(toLower(roomName), avatarName));
 	ChatServer::fileLog(s_enableChatRoomLogs, "ChatServer", "removeAvatarFromRoom() avatarName(%s) roomName(%s)", avatarName.getFullName().c_str(), roomName.c_str());
 
 	const ChatServerRoomOwner * r = instance().chatInterface->getRoomByName(roomName);
@@ -2410,8 +2451,10 @@ void ChatServer::uninvite(const NetworkId &id , const unsigned int sequence, con
 	canonicalizeAvatarId(avatarId);
 	ChatServer::fileLog(s_enableChatRoomLogs, "ChatServer", "uninvite() id(%s) sequence(%u) avatarId(%s) roomName(%s)", id.getValueString().c_str(), sequence, avatarId.getFullName().c_str(), roomName.c_str());
 
-	// Try to get the invitor
-	ChatAvatar const * invitor = getAvatarByNetworkId(id);
+	// GameServerConnection sends the departing member's id on a roster
+	// removal. The system owns the private invitation, so revoke it as owner.
+	bool const departingMember = sequence == 0 && isGuildWarRoom(roomName) && id == getNetworkIdByAvatarId(avatarId);
+	ChatAvatar const * invitor = departingMember ? instance().ownerSystem : getAvatarByNetworkId(id);
 	if (invitor)
 	{
 		unsigned errorCode = CHATRESULT_SUCCESS;
@@ -2771,6 +2814,10 @@ void ChatServer::requestTransferAvatar(const TransferCharacterData & request)
 
 void ChatServer::onCreateRoomSuccess(const std::string & lowerName, const unsigned int roomId)
 {
+	// The room is now in the address map and can receive system notices.
+	if (isGuildWarRoom(lowerName))
+		putSystemAvatarInRoom(lowerName);
+
 	std::set<std::pair<std::string, ChatAvatarId> >::iterator nameIter;
 	for(nameIter = s_pendingEntersByName.begin(); nameIter != s_pendingEntersByName.end();)
 	{

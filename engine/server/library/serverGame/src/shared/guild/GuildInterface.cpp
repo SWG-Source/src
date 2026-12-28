@@ -84,6 +84,26 @@ namespace GuildInterfaceNamespace
 
 	// ----------------------------------------------------------------------
 
+	std::string getGuildWarRoomPath(int guildId)
+	{
+		return getChatRoomPrefix() + std::to_string(guildId) + ".GuildWar";
+	}
+
+	void recordGuildWarKill(CreatureObject const &killer, CreatureObject const &victim, int now)
+	{
+		int const winner = killer.getGuildId();
+		int const loser = victim.getGuildId();
+		ServerUniverse::getInstance().getMasterGuildObject()->modifyGuildWarKillTracking(winner, loser, 1, now);
+
+		Unicode::String const notice = killer.getObjectName() +
+			Unicode::narrowToWide(" (" + GuildInterface::getGuildName(winner) + ") defeated ") +
+			victim.getObjectName() + Unicode::narrowToWide(" (" + GuildInterface::getGuildName(loser) + ").");
+		Chat::sendToRoom("SYSTEM", getGuildWarRoomPath(winner), notice, Unicode::String());
+		Chat::sendToRoom("SYSTEM", getGuildWarRoomPath(loser), notice, Unicode::String());
+	}
+
+	// ----------------------------------------------------------------------
+
 	std::string getChatRoomTitle(int guildId)
 	{
 		char buf[32];
@@ -1138,7 +1158,7 @@ void GuildInterface::updateGuildWarKillTracking(CreatureObject const &killer, Cr
 			eligible(*attacking, killer) && eligible(*defending, victim) &&
 			hasDeclaredWarAgainst(killer.getGuildId(), victim.getGuildId()) &&
 			hasDeclaredWarAgainst(victim.getGuildId(), killer.getGuildId()))
-			ServerUniverse::getInstance().getMasterGuildObject()->modifyGuildWarKillTracking(killer.getGuildId(), victim.getGuildId(), 1, now);
+			recordGuildWarKill(killer, victim, now);
 		return;
 	}
 
@@ -1149,7 +1169,7 @@ void GuildInterface::updateGuildWarKillTracking(CreatureObject const &killer, Cr
 	 && hasDeclaredWarAgainst(killer.getGuildId(), victim.getGuildId())
 	 && hasDeclaredWarAgainst(victim.getGuildId(), killer.getGuildId()))
 	{
-		ServerUniverse::getInstance().getMasterGuildObject()->modifyGuildWarKillTracking(killer.getGuildId(), victim.getGuildId(), 1, static_cast<int>(::time(nullptr)));
+		recordGuildWarKill(killer, victim, static_cast<int>(::time(nullptr)));
 	}
 }
 
@@ -1251,6 +1271,7 @@ void GuildInterface::enterGuildChatRoom(CreatureObject const &who)
 		IGNORE_RETURN(Unicode::getFirstToken(Unicode::wideToNarrow(who.getObjectName()), 0, pos, firstName));
 		Chat::invite(firstName, getChatRoomPath(guildId));
 		Chat::enterRoom(firstName, getChatRoomPath(guildId), false, false);
+		Chat::enterRoom(firstName, getGuildWarRoomPath(guildId), true, true);
 	}
 }
 
@@ -1270,6 +1291,8 @@ void GuildInterface::reenterGuildChatRoom(CreatureObject const &who)
 		Chat::uninvite(firstName, guildChatRoomPath);
 		Chat::invite(firstName, guildChatRoomPath);
 		Chat::enterRoom(firstName, guildChatRoomPath, false, false);
+		Chat::exitRoom(firstName, getGuildWarRoomPath(guildId));
+		Chat::enterRoom(firstName, getGuildWarRoomPath(guildId), true, true);
 	}
 }
 
@@ -1315,6 +1338,8 @@ void GuildInterface::leaveGuildChatRoom(CreatureObject const &who)
 		IGNORE_RETURN(Unicode::getFirstToken(Unicode::wideToNarrow(who.getObjectName()), 0, pos, firstName));
 		Chat::exitRoom(firstName, getChatRoomPath(guildId));
 		Chat::uninvite(firstName, getChatRoomPath(guildId));
+		Chat::exitRoom(firstName, getGuildWarRoomPath(guildId));
+		Chat::uninvite(firstName, getGuildWarRoomPath(guildId));
 	}
 }
 
@@ -1410,6 +1435,7 @@ void GuildInterface::createAllGuildChatRooms()
 	for (std::set<int>::const_iterator j = guildIds.begin(); j != guildIds.end(); ++j)
 	{
 		Chat::createRoom("System", false, getChatRoomPath(*j), getChatRoomTitle(*j));
+		Chat::createRoom("System", false, getGuildWarRoomPath(*j), "GuildWar");
 
 		//TODO: temporary separation of voice and text, this should be rolled into the createRoom call above
 		//We create the chat room when a guild member logs in, it will save us $$ to not
