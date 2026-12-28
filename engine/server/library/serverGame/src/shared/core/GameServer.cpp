@@ -2752,7 +2752,7 @@ void GameServer::receiveMessage2(const MessageDispatch::Emitter & source, const 
 						// if necessary, add as citizen those that have a declared structure inside the city limits
 						std::string cityName;
 						std::string citizenName;
-						int citizenLastLoginTime = 0;
+						int64 citizenLastLoginTime = 0; // Keep the last login plus the inactivity period in range.
 						NetworkId currentCityMayor;
 						CitizenInfo const *currentCityMayorCitizenInfo;
 						std::string currentCityMayorName;
