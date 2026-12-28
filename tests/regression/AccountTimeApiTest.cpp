@@ -30,5 +30,33 @@ int main()
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(finished == 3 && !pending(nullptr));
-    std::cout << "Native time lookup and rejection checks passed\n";
+    bool resolved = false;
+    assert(resolve(owner, 1603943322u, "alice", [&](bool ok, Days) { resolved = ok; }));
+    for (int i = 0; i < 500 && pending(owner); ++i)
+    {
+        update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(resolved);
+    // The same Station ID and login can reconnect without a duplicate account.
+    resolved = false;
+    assert(resolve(owner, 1603943322u, "alice", [&](bool ok, Days) { resolved = ok; }));
+    for (int i = 0; i < 500 && pending(owner); ++i)
+    {
+        update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(resolved);
+    bool confirmed = false;
+    assert(lookup(owner, 1603943322u, "alice", [&](bool ok, Days days) {
+        confirmed = ok && days == Days({});
+    }));
+    assert(resolve(owner + 1, 1603943322u, "other", denied));
+    for (int i = 0; i < 500 && (pending(owner) || pending(owner + 1)); ++i)
+    {
+        update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(finished == 4 && confirmed);
+    std::cout << "Native provisioning, repeat login, time lookup and rejection checks passed\n";
 }

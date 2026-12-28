@@ -3,6 +3,7 @@ if (${CMAKE_BUILD_TYPE} STREQUAL "MINSIZEREL" AND EXISTS "${PROJECT_SOURCE_DIR}/
 endif()
 
 set(SHARED_SOURCES
+    ../../ConnectionServer/src/shared/AccountTimeApi.cpp
     shared/CentralServerConnection.cpp
     shared/CentralServerConnection.h
     shared/ClientConnection.cpp

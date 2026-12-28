@@ -16,6 +16,7 @@ namespace
         curl_slist *headers = nullptr;
         void const *owner = nullptr;
         AccountTimeApi::Callback callback;
+        bool resolve = false;
         std::string response;
 
         ~Request()
@@ -60,7 +61,7 @@ namespace
         return length;
     }
 
-    bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback)
+    bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback, bool resolve = false)
     {
         auto const *base = std::getenv("SWG_ACCOUNT_TIME_URL");
         auto const *key = std::getenv("SWG_ACCOUNT_GAME_KEY");
@@ -80,10 +81,11 @@ namespace
             !request->add("Accept: text/plain")) return false;
         if (owner && (login.empty() || login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
             !request->add("X-SWG-Login: " + login))) return false;
+        request->resolve = resolve;
         request->owner = owner;
         request->callback = std::move(callback);
         std::string const url = origin + "/api/v1/game/" + galaxy + "/accounts/" +
-            std::to_string(station) + (owner ? "/time" : "/gameplay-login");
+            std::to_string(station) + (resolve ? "/resolve" : owner ? "/time" : "/gameplay-login");
         if (curl_easy_setopt(easy, CURLOPT_URL, url.c_str()) ||
             curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request->headers) ||
             curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||
@@ -91,7 +93,7 @@ namespace
             curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 3000L) ||
             curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive) ||
             curl_easy_setopt(easy, CURLOPT_WRITEDATA, request.get()) ||
-            (!owner && curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "")) ||
+            ((!owner || resolve) && curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "")) ||
             curl_multi_add_handle(q.multi, easy) != CURLM_OK) return false;
         q.requests.emplace(easy, std::move(request));
         return true;
@@ -127,6 +129,11 @@ void AccountTimeApi::cancel(void const *owner)
 bool AccountTimeApi::lookup(void const *owner, unsigned int station, std::string const &login, Callback callback)
 {
     return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback));
+}
+
+bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::string const &login, Callback callback)
+{
+    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), true);
 }
 
 bool AccountTimeApi::notifyLogin(unsigned int station)
@@ -166,6 +173,11 @@ void AccountTimeApi::update()
         {
             if (status != 204 || messageResult != CURLE_OK)
                 std::fprintf(stderr, "Account time login notification failed (HTTP %ld)\n", status);
+            continue;
+        }
+        if (request->resolve)
+        {
+            request->callback(status == 204 && messageResult == CURLE_OK, {});
             continue;
         }
         Days days{};

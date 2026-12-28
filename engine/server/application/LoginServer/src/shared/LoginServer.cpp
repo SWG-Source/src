@@ -10,6 +10,7 @@
 #include "Archive/ByteStream.h"
 #include "CentralServerConnection.h"
 #include "ClientConnection.h"
+#include "../../../ConnectionServer/src/shared/AccountTimeApi.h"
 #include "ConfigLoginServer.h"
 #include "ConsoleManager.h"
 #include "CSToolConnection.h"
@@ -1072,6 +1073,7 @@ void LoginServer::run(void) {
             NetworkHandler::update();
         } while (Clock::timeMs() - startTime < limit);
 
+        AccountTimeApi::update();
         DatabaseConnection::getInstance().update();
         PurgeManager::update(static_cast<float>(limit) / 1000.0f);
         if (getInstance().m_clusterStatusChanged) {

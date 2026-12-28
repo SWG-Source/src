@@ -4,7 +4,7 @@
 #include <functional>
 #include <string>
 
-// Driven exclusively by the ConnectionServer event loop. Owners cancel pending
+// Driven exclusively by the calling server event loop. Owners cancel pending
 // lookups before destruction. Login notifications hold no client references.
 namespace AccountTimeApi
 {
@@ -14,6 +14,7 @@ namespace AccountTimeApi
     bool pending(void const *owner);
     void cancel(void const *owner);
     bool lookup(void const *owner, unsigned int station, std::string const &login, Callback callback);
+    bool resolve(void const *owner, unsigned int station, std::string const &login, Callback callback);
     bool notifyLogin(unsigned int station);
     void update();
 }

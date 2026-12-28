@@ -7,9 +7,12 @@
 
 #include "FirstLoginServer.h"
 #include "ClientConnection.h"
+#include "../../../ConnectionServer/src/shared/AccountTimeApi.h"
 
 #include "DatabaseConnection.h"
 #include "ConfigLoginServer.h"
+#include "serverUtility/AdminAccountManager.h"
+#include <cstdlib>
 #include "SessionApiClient.h"
 #include "sharedLog/Log.h"
 #include "sharedNetworkMessages/ClientLoginMessages.h"
@@ -37,11 +40,13 @@ ClientConnection::ClientConnection(UdpConnectionMT *u, TcpClient *t)
 //-----------------------------------------------------------------------
 
 ClientConnection::~ClientConnection() {
+    AccountTimeApi::cancel(this);
 }
 
 //-----------------------------------------------------------------------
 
 void ClientConnection::onConnectionClosed() {
+    AccountTimeApi::cancel(this);
     // client has disconnected
     if (m_stationId) {
         DEBUG_REPORT_LOG(true, ("Client %u disconnected\n", m_stationId));
@@ -153,6 +158,7 @@ void ClientConnection::onReceive(const Archive::ByteStream &message) {
 // originally was used to validate station API credentials, now uses our custom api
 void ClientConnection::validateClient(const std::string & id, const std::string & key)
 {
+    if (getIsValidated() || AccountTimeApi::pending(this)) return;
     // to avoid having to re-type this stupid var all over the place
     // ideally we wouldn't copy this here, but it would be a huge pain
     const std::string trimmedId = trim(id);
@@ -236,10 +242,25 @@ void ClientConnection::validateClient(const std::string & id, const std::string 
         authOK = 1;
     }
 
-    if (authOK)
+    if (!authOK) return;
+    auto complete = [this, suid, lcaseId](bool ok, AccountTimeApi::Days)
     {
-        LoginServer::getInstance().onValidateClient(suid, lcaseId, this, true, NULL, 0xFFFFFFFF, 0xFFFFFFFF);
-    }
+        if (!ok)
+        {
+            ErrorMessage error("Login Failed", "Account could not be resolved. Contact the server operator.");
+            send(error, true);
+            return;
+        }
+        LoginServer::getInstance().onValidateClient(suid, lcaseId, this, true, nullptr, 0xFFFFFFFF, 0xFFFFFFFF);
+    };
+
+    // Explicit opt-in only. Keep external authentication and legacy-only installations independent.
+    auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
+    if (!authURL.empty() || !mode || std::string(mode) == "off")
+        complete(true, {});
+    else if (std::string(mode) != "passthrough" || AdminAccountManager::getAdminLevel(lcaseId) > 0 ||
+             !AccountTimeApi::resolve(this, suid, lcaseId, complete))
+        complete(false, {});
 }
 
 
