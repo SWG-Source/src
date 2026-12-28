@@ -8258,6 +8258,21 @@ void PlayerObject::updateGcwRegionInfo()
 
 // ----------------------------------------------------------------------
 
+// GU17.6. The leaderboard writes the exclusive expiry for individual winners
+// and for the leaders of winning guilds and cities on the creature.
+bool PlayerObject::hasGcwWarAccess(CreatureObject const & creature)
+{
+	uint32 const faction = creature.getPvpFaction();
+	int expiry = 0;
+	if (PvpData::isImperialFactionId(faction))
+		return creature.getObjVars().getItem("gcw_leaderboard.warAccess.imperial", expiry) && expiry > ::time(nullptr);
+	if (PvpData::isRebelFactionId(faction))
+		return creature.getObjVars().getItem("gcw_leaderboard.warAccess.rebel", expiry) && expiry > ::time(nullptr);
+	return false;
+}
+
+// ----------------------------------------------------------------------
+
 void PlayerObject::updateGcwDefenderRegionInfo()
 {
 	if (!isAuthoritative())
@@ -8268,7 +8283,6 @@ void PlayerObject::updateGcwDefenderRegionInfo()
 		return;
 
 	int timeQualifyForBonus = -1;
-	bool qualifyForWarPlannerTitle = false;
 
 	std::string cityGcwDefenderRegion;
 	bool cityGcwDefenderRegionHasBonus = false;;
@@ -8279,10 +8293,6 @@ void PlayerObject::updateGcwDefenderRegionInfo()
 	{
 		CityInfo const & cityInfo = CityInterface::getCityInfo(cityIds.front());
 		uint32 const cityFaction = cityInfo.getFaction();
-
-		// mayor who is same aligned with his aligned city can use the "War Planner" title
-		if (!PvpData::isNeutralFactionId(cityFaction) && (cityFaction == owner->getPvpFaction()) && (cityInfo.getLeaderId() == owner->getNetworkId()))
-			qualifyForWarPlannerTitle = true;
 
 		std::string const & gcwDefenderRegion = cityInfo.getGcwDefenderRegion();
 		if (!gcwDefenderRegion.empty())
@@ -8319,11 +8329,6 @@ void PlayerObject::updateGcwDefenderRegionInfo()
 		if (gi)
 		{
 			uint32 const guildFaction = GuildInterface::getGuildCurrentFaction(*gi);
-
-			// guild leader who is same aligned with his aligned guild that meets the
-			// minimum guild member count requirement can use the "War Planner" title
-			if (!PvpData::isNeutralFactionId(guildFaction) && (guildFaction == owner->getPvpFaction()) && (gi->m_leaderId == owner->getNetworkId()) && (gi->getCountMembersOnly() >= ConfigServerGame::getGcwGuildMinMembersForGcwRegionDefender()))
-				qualifyForWarPlannerTitle = true;
 
 			std::string const & gcwDefenderRegion = GuildInterface::getGuildCurrentGcwDefenderRegion(*gi);
 			if (!gcwDefenderRegion.empty())
@@ -8373,7 +8378,7 @@ void PlayerObject::updateGcwDefenderRegionInfo()
 	// grant/clear "War Planner" title
 	{
 		std::string const & currentTitle = getTitle();
-		if (qualifyForWarPlannerTitle)
+		if (hasGcwWarAccess(*owner))
 		{
 			if (PvpData::isImperialFactionId(owner->getPvpFaction()))
 			{

@@ -12,11 +12,9 @@
 #include "serverGame/ChatServerConnection.h"
 #include "serverGame/CityInfo.h"
 #include "serverGame/CityInterface.h"
-#include "serverGame/ConfigServerGame.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/GameServer.h"
 #include "serverGame/GroupObject.h"
-#include "serverGame/GuildInfo.h"
 #include "serverGame/GuildInterface.h"
 #include "serverGame/ServerObject.h"
 #include "sharedGame/OutOfBandPackager.h"
@@ -596,71 +594,17 @@ unsigned int Chat::isAllowedToEnterRoom(const CreatureObject & who, const std::s
 		return SWG_CHAT_ERR_WRONG_FACTION;
 	}
 
-	// factional war room chat rooms only available to mayor and guild leader of the same faction of city and guild aligned with the same faction
+	// War rooms share the War Planner title's recent-win window.
 	static std::string s_imperialWarRoomChatRoom = getGameCode() + "." + instance().m_serverAvatar->cluster + "." + ChatRoomTypes::ROOM_IMPERIAL_WAR_ROOM;
 	static std::string s_rebelWarRoomChatRoom = getGameCode() + "." + instance().m_serverAvatar->cluster + "." + ChatRoomTypes::ROOM_REBEL_WAR_ROOM;
 
-	if (_stricmp(room.c_str(), s_imperialWarRoomChatRoom.c_str()) == 0)
+	bool const imperialRoom = _stricmp(room.c_str(), s_imperialWarRoomChatRoom.c_str()) == 0;
+	bool const rebelRoom = _stricmp(room.c_str(), s_rebelWarRoomChatRoom.c_str()) == 0;
+	if (imperialRoom || rebelRoom)
 	{
-		bool allowed = false;
-
-		std::vector<int> const & cityIds = CityInterface::getCitizenOfCityId(who.getNetworkId());
-		if (!cityIds.empty())
-		{
-			CityInfo const & cityInfo = CityInterface::getCityInfo(cityIds.front());
-			uint32 const cityFaction = cityInfo.getFaction();
-			if (PvpData::isImperialFactionId(cityFaction) && (cityFaction == who.getPvpFaction()) && (cityInfo.getLeaderId() == who.getNetworkId()))
-				allowed = true;
-		}
-
-		if (!allowed)
-		{
-			int const guildId = who.getGuildId();
-			if (guildId > 0)
-			{
-				GuildInfo const * const gi = GuildInterface::getGuildInfo(guildId);
-				if (gi)
-				{
-					uint32 const guildFaction = GuildInterface::getGuildCurrentFaction(*gi);
-					if (PvpData::isImperialFactionId(guildFaction) && (guildFaction == who.getPvpFaction()) && (gi->m_leaderId == who.getNetworkId()) && (gi->getCountMembersOnly() >= ConfigServerGame::getGcwGuildMinMembersForGcwRegionDefender()))
-						allowed = true;
-				}
-			}
-		}
-
-		if (!allowed)
-			return SWG_CHAT_ERR_WRONG_GCW_REGION_DEFENDER_FACTION;
-	}
-
-	if (_stricmp(room.c_str(), s_rebelWarRoomChatRoom.c_str()) == 0)
-	{
-		bool allowed = false;
-
-		std::vector<int> const & cityIds = CityInterface::getCitizenOfCityId(who.getNetworkId());
-		if (!cityIds.empty())
-		{
-			CityInfo const & cityInfo = CityInterface::getCityInfo(cityIds.front());
-			uint32 const cityFaction = cityInfo.getFaction();
-			if (PvpData::isRebelFactionId(cityFaction) && (cityFaction == who.getPvpFaction()) && (cityInfo.getLeaderId() == who.getNetworkId()))
-				allowed = true;
-		}
-
-		if (!allowed)
-		{
-			int const guildId = who.getGuildId();
-			if (guildId > 0)
-			{
-				GuildInfo const * const gi = GuildInterface::getGuildInfo(guildId);
-				if (gi)
-				{
-					uint32 const guildFaction = GuildInterface::getGuildCurrentFaction(*gi);
-					if (PvpData::isRebelFactionId(guildFaction) && (guildFaction == who.getPvpFaction()) && (gi->m_leaderId == who.getNetworkId()) && (gi->getCountMembersOnly() >= ConfigServerGame::getGcwGuildMinMembersForGcwRegionDefender()))
-						allowed = true;
-				}
-			}
-		}
-
-		if (!allowed)
+		if ((imperialRoom && !PvpData::isImperialFactionId(who.getPvpFaction())) ||
+			(rebelRoom && !PvpData::isRebelFactionId(who.getPvpFaction())) ||
+			!PlayerObject::hasGcwWarAccess(who))
 			return SWG_CHAT_ERR_WRONG_GCW_REGION_DEFENDER_FACTION;
 	}
 

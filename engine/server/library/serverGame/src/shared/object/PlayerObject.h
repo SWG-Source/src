@@ -405,6 +405,7 @@ public:
 	void updateGcwRegionInfo();
 	std::string const & getCurrentGcwRegion() const;
 
+	static bool hasGcwWarAccess(CreatureObject const & creature);
 	void updateGcwDefenderRegionInfo();
 	std::pair<std::string, std::pair<bool, bool> > const & getCityGcwDefenderRegionInfo() const;
 	std::pair<std::string, std::pair<bool, bool> > const & getGuildGcwDefenderRegionInfo() const;
