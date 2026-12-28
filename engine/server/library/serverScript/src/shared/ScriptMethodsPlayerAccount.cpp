@@ -63,6 +63,7 @@ namespace ScriptMethodsPlayerAccountNamespace
 	jboolean     JNICALL isWarden(JNIEnv *env, jobject self, jlong player);
 	jobject      JNICALL getAccountTimeData(JNIEnv * env, jobject self, jlong target);
 	jint         JNICALL getPlayerLastLoginTime(JNIEnv *env, jobject self, jlong player);
+	jint         JNICALL getPlayerLastLoginAtWeeklyClose(JNIEnv *env, jobject self, jlong player, jint close);
 	jboolean     JNICALL isFreeTrialAccount(JNIEnv *env, jobject self, jlong player);
 	jboolean     JNICALL setCompletedTutorial(JNIEnv *env, jobject self, jlong player, jboolean value);
 	void         JNICALL logActivity(JNIEnv *env, jobject self, jlong player, jint activityType);
@@ -100,6 +101,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_isWarden", "(J)Z", isWarden),
 	JF("_getAccountTimeData", "(J)Lscript/dictionary;", getAccountTimeData),
 	JF("_getPlayerLastLoginTime", "(J)I", getPlayerLastLoginTime),
+	JF("_getPlayerLastLoginAtWeeklyClose", "(JI)I", getPlayerLastLoginAtWeeklyClose),
 	JF("_isFreeTrialAccount", "(J)Z", isFreeTrialAccount),
 	JF("_setCompletedTutorial", "(JZ)Z", setCompletedTutorial),
 	JF("__logActivity", "(JI)V", logActivity),
@@ -332,6 +334,13 @@ jint JNICALL ScriptMethodsPlayerAccountNamespace::getPlayerLastLoginTime(JNIEnv 
 {
 	NetworkId playerId(player);
         return NameManager::getInstance().getPlayerLastLoginTime(playerId);
+}
+
+// ----------------------------------------------------------------------
+
+jint JNICALL ScriptMethodsPlayerAccountNamespace::getPlayerLastLoginAtWeeklyClose(JNIEnv *, jobject, jlong player, jint close)
+{
+	return NameManager::getInstance().getPlayerLastLoginAtWeeklyClose(NetworkId(player), close);
 }
 
 // ----------------------------------------------------------------------

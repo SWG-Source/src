@@ -43,6 +43,7 @@ class NameManager
 	const std::string &   getPlayerFullName    (const NetworkId &id) const;
 	int                   getPlayerCreateTime  (const NetworkId &id) const;
 	int                   getPlayerLastLoginTime (const NetworkId &id) const;
+	int                   getPlayerLastLoginAtWeeklyClose(const NetworkId &id, time_t close) const;
 	void                  getPlayerWithLastLoginTimeAfter (time_t time, std::multimap<time_t, std::pair<std::pair<NetworkId, uint32>, std::string> > &result) const;
 	void                  getPlayerWithLastLoginTimeBefore (time_t time, std::multimap<time_t, std::pair<std::pair<NetworkId, uint32>, std::string> > &result) const;
 	void                  getPlayerWithLastLoginTimeBetween (time_t timeLowerRange, time_t timeUpperRange, std::multimap<time_t, std::pair<std::pair<NetworkId, uint32>, std::string> > &result) const;
@@ -82,7 +83,8 @@ class NameManager
 		std::string characterName;
 		std::string characterFullName;
 		time_t createTime;
-		time_t lastLoginTime;
+		time_t lastLoginTime = -1;
+		time_t lastLoginAtWeeklyClose = -1;
 	};
 
 	typedef std::map<NameTableIdentifier, NameGenerator*> NameGeneratorMapType;

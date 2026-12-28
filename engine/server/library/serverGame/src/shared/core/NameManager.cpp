@@ -29,6 +29,17 @@
 
 NameManager *NameManager::ms_instance = nullptr;
 
+namespace
+{
+	// Match fishing_leaderboard.lastBoundary. The Unix epoch was a Thursday.
+	time_t weeklyCloseForLogin(time_t login)
+	{
+		time_t const offset = 19 * 3600;
+		time_t const week = 7 * 86400;
+		return login - (login - offset) % week;
+	}
+}
+
 // ======================================================================
 
 void NameManager::install()
@@ -216,7 +227,13 @@ void NameManager::addPlayer(const NetworkId &id, uint32 stationId, const std::st
 	}
 	characterData.lastLoginTime = lastLoginTime;
 
-	(*m_idToCharacterDataMap)[id] = characterData;
+	// A delayed Thursday callback can run after several logins in the new
+	// week. Retain the last login on or before the close across all of them.
+	CharacterData & stored = (*m_idToCharacterDataMap)[id];
+	time_t const close = weeklyCloseForLogin(lastLoginTime);
+	characterData.lastLoginAtWeeklyClose = stored.lastLoginTime <= close
+		? stored.lastLoginTime : stored.lastLoginAtWeeklyClose;
+	stored = characterData;
 
 	if (notifyOtherServers)
 	{
@@ -257,10 +274,9 @@ void NameManager::renamePlayer(const NetworkId &id, const Unicode::String &name,
 		stationId = i->second.stationId;
 		createTime = i->second.createTime;
 		lastLoginTime = i->second.lastLoginTime;
+		// Keep the login history until addPlayer replaces this same ID.
+		m_nameToIdMap->erase(i->second.characterName);
 	}
-
-	// Remove the old names
-	releasePlayerName(id);
 
 	// Add the new names
 	addPlayer(id, stationId, Unicode::wideToNarrow(name), Unicode::wideToNarrow(fullName), createTime, lastLoginTime, false);
@@ -334,6 +350,23 @@ int NameManager::getPlayerLastLoginTime(const NetworkId &id) const
 		return -1;
 	else
 		return static_cast<int>(i->second.lastLoginTime);
+}
+
+// ----------------------------------------------------------------------
+
+int NameManager::getPlayerLastLoginAtWeeklyClose(const NetworkId &id, time_t close) const
+{
+	IdToCharacterDataMapType::const_iterator const i = m_idToCharacterDataMap->find(id);
+	if (i == m_idToCharacterDataMap->end())
+		return -1;
+
+	CharacterData const & data = i->second;
+	if (data.lastLoginTime <= close)
+		return static_cast<int>(data.lastLoginTime);
+	// Only the latest close is retained. Never substitute a newer login.
+	if (weeklyCloseForLogin(data.lastLoginTime) != close)
+		return -1;
+	return static_cast<int>(data.lastLoginAtWeeklyClose);
 }
 
 // ----------------------------------------------------------------------
