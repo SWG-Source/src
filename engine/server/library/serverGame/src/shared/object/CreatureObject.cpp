@@ -14859,7 +14859,23 @@ void CreatureObject::getLfgCharacterData(LfgCharacterData & lfgCharacterData) co
 		if (client && (!ConfigServerGame::getGcwFactionalPresenceDisableForSecuredLogin() || !client->isGodValidated()))
 		{
 			std::string const & playerCurrentGcwRegion = playerObject->getCurrentGcwRegion();
-			if (!playerCurrentGcwRegion.empty())
+			ShipObject const * const atmosphericShip = ServerWorld::isSpaceScene() ? nullptr : ShipObject::getContainingShipObject(this);
+			if (atmosphericShip && atmosphericShip->getObjVars().hasItem("atmosphericFlight.active"))
+			{
+				// An occupant follows the ship's declaration, even while on leave.
+				// Never fall through to ground presence for an ineligible occupant.
+				if (lfgCharacterData.active && !isIncapacitated() && !isDead() && atmosphericShip->isPlayerShip() && PvpInternal::isDeclared(*atmosphericShip))
+				{
+					uint32 const shipFaction = atmosphericShip->getSpaceFaction();
+					if ((PvpData::isImperialFactionId(shipFaction) || PvpData::isRebelFactionId(shipFaction)) && lfgCharacterData.faction == shipFaction)
+					{
+						std::string const airspace = lfgCharacterData.locationPlanet + "_airspace";
+						if (Pvp::getGcwScoreCategory(airspace))
+							lfgCharacterData.locationFactionalPresenceGcwRegion = airspace;
+					}
+				}
+			}
+			else if (!playerCurrentGcwRegion.empty())
 			{
 				if (!ServerWorld::isSpaceScene())
 				{

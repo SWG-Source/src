@@ -2533,8 +2533,9 @@ void PlanetObjectNamespace::incrementConnectedCharacterLfgDataFactionalPresenceC
 
 void PlanetObjectNamespace::decrementConnectedCharacterLfgDataFactionalPresenceGridCount(Archive::AutoDeltaMap<std::pair<std::string, std::pair<int, int> >, std::pair<NetworkId, std::pair<int, int> > > & connectedCharacterLfgDataFactionalPresenceGrid, const LfgCharacterData & lfgCharacterData)
 {
-	// factional presence grid tracking is only used for ground
-	if (::strncmp("space_", lfgCharacterData.locationPlanet.c_str(), 6) == 0)
+	// Space and atmospheric presence are reported at the terminal without map coordinates.
+	if (::strncmp("space_", lfgCharacterData.locationPlanet.c_str(), 6) == 0 ||
+		lfgCharacterData.locationFactionalPresenceGcwRegion == lfgCharacterData.locationPlanet + "_airspace")
 		return;
 
 	if (!lfgCharacterData.locationFactionalPresenceGcwRegion.empty())
@@ -2585,8 +2586,9 @@ void PlanetObjectNamespace::decrementConnectedCharacterLfgDataFactionalPresenceG
 
 void PlanetObjectNamespace::incrementConnectedCharacterLfgDataFactionalPresenceGridCount(Archive::AutoDeltaMap<std::pair<std::string, std::pair<int, int> >, std::pair<NetworkId, std::pair<int, int> > > & connectedCharacterLfgDataFactionalPresenceGrid, const LfgCharacterData & lfgCharacterData)
 {
-	// factional presence grid tracking is only used for ground
-	if (::strncmp("space_", lfgCharacterData.locationPlanet.c_str(), 6) == 0)
+	// Space and atmospheric presence are reported at the terminal without map coordinates.
+	if (::strncmp("space_", lfgCharacterData.locationPlanet.c_str(), 6) == 0 ||
+		lfgCharacterData.locationFactionalPresenceGcwRegion == lfgCharacterData.locationPlanet + "_airspace")
 		return;
 
 	if (!lfgCharacterData.locationFactionalPresenceGcwRegion.empty())
