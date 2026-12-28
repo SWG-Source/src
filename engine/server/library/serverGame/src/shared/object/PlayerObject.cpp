@@ -95,6 +95,7 @@
 #include <algorithm>
 #include <limits>
 #include <list>
+#include <set>
 
 const SharedObjectTemplate * PlayerObject::m_defaultSharedTemplate = nullptr;
 bool PlayerObject::m_allowEmptySlot = false;
@@ -9032,6 +9033,54 @@ void PlayerObjectNamespace::checkAndSetAccountAgeTitle(PlayerObject & player)
 
 // ----------------------------------------------------------------------
 
+namespace PlayerObjectNamespace
+{
+	int const fullGroundPresenceCount = 7;
+
+	int countNearbyGroundPresence(CreatureObject const &recipient, std::string const &airspace)
+	{
+		float const radius = 500.0f;
+		Vector const center = recipient.findPosition_w();
+		std::vector<ServerObject *> nearby;
+		ServerWorld::findPlayerCreaturesInRange(center, radius, nearby);
+
+		std::set<NetworkId> eligible;
+		for (ServerObject const *object : nearby)
+		{
+			CreatureObject const * const other = object->asCreatureObject();
+			if (!other || other->getNetworkId() == recipient.getNetworkId() || !other->getClient())
+				continue;
+
+			// The spatial query intersects object bounds. Count character positions
+			// at or inside 500 m, even when they are in different scoring regions.
+			if (center.magnitudeBetweenSquared(other->findPosition_w()) > radius * radius)
+				continue;
+
+			uint32 const faction = other->getPvpFaction();
+			if (!PvpData::isImperialFactionId(faction) && !PvpData::isRebelFactionId(faction))
+				continue;
+
+			// Use the same live eligibility as the award tick for either faction.
+			// A saved LFG snapshot can predate movement, death or a change of status.
+			PlayerObject const * const player = PlayerCreatureController::getPlayerObject(other);
+			if (!player || player->getSessionLastActiveTime() == 0 || player->getCurrentGcwRegion().empty())
+				continue;
+
+			LfgCharacterData data;
+			other->getLfgCharacterData(data);
+			if (data.locationFactionalPresenceGcwRegion.empty() || data.locationFactionalPresenceGcwRegion == airspace)
+				continue;
+
+			IGNORE_RETURN(eligible.insert(other->getNetworkId()));
+			if (eligible.size() == fullGroundPresenceCount)
+				break;
+		}
+		return static_cast<int>(eligible.size());
+	}
+}
+
+// ----------------------------------------------------------------------
+
 void PlayerObjectNamespace::grantGcwFactionalPresenceScore(std::string const & gcwCategory, PlayerObject const & po, CreatureObject const & co)
 {
 	// base_points = level * (level_% / 100)
@@ -9044,7 +9093,7 @@ void PlayerObjectNamespace::grantGcwFactionalPresenceScore(std::string const & g
 	//     bonus_% += (player_city_age_bonus_% * city_age_in_years)
 	// }
 	//
-	// final_points = base_points + (base_points * (bonus_% / 100))
+	// full_points = (base_points + (base_points * (bonus_% / 100))) * (mounted_% / 100)
 	int level = co.getLevel();
 	int bonus = 100 + (po.getCurrentGcwRank() * ConfigServerGame::getGcwFactionalPresenceGcwRankBonusPct());
 	int mountedPct = 100;
@@ -9202,7 +9251,20 @@ void PlayerObjectNamespace::grantGcwFactionalPresenceScore(std::string const & g
 		}
 	}
 
-	int const points = std::max(1, level * ConfigServerGame::getGcwFactionalPresenceLevelPct() * std::min(1000, bonus) * mountedPct / 1000000);
+	// Keep the full precision of level, rank, city and mount adjustments until
+	// after the ground population scale. Space and atmospheric awards stay full.
+	int64 numerator = static_cast<int64>(level) * ConfigServerGame::getGcwFactionalPresenceLevelPct() * std::min(1000, bonus) * mountedPct;
+	int denominator = 1000000;
+	if (!ServerWorld::isSpaceScene())
+	{
+		std::string const airspace = ServerWorld::getSceneId() + "_airspace";
+		if (gcwCategory != airspace)
+		{
+			numerator *= countNearbyGroundPresence(co, airspace);
+			denominator *= fullGroundPresenceCount;
+		}
+	}
+	int const points = std::max(1, static_cast<int>(numerator / denominator));
 
 	if (PvpData::isImperialFactionId(co.getPvpFaction()))
 		ServerUniverse::getInstance().adjustGcwImperialScore(std::string("FactionalPresence"), const_cast<CreatureObject *>(&co), gcwCategory, points);
