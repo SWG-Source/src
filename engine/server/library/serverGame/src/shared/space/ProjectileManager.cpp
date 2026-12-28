@@ -676,7 +676,76 @@ namespace ProjectileManagerNamespace
 
 	//----------------------------------------------------------------------
 
-	ServerObject * presentGroundMissile(Vector const &impact_w, std::set<CreatureObject const *> const &eligibleGroundEnemies)
+	// A dedicated launch owns this snapshot until impact. A later weapon swap
+	// or overload change must not change the missile that is already in flight.
+	struct GroundMissile
+	{
+		NetworkId pilot;
+		Vector point_w;
+		int weaponIndex = -1;
+		int missileType = 0;
+		float weaponDamage = 0.0f;
+		float vsArmor = 0.0f;
+	};
+
+	typedef std::map<CreatureObject *, float> GroundRecipients;
+
+	GroundRecipients groundMissileRecipients(ShipObject const &owner, GroundMissile const &shot)
+	{
+		GroundRecipients recipients;
+		if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || !owner.getPilot() ||
+			owner.getPilot()->getNetworkId() != shot.pilot || !owner.getObjVars().hasItem("atmosphericFlight.active"))
+			return recipients;
+
+		float const radius = 32.0f;
+		std::vector<ServerObject *> nearby;
+		ServerWorld::findPlayerCreaturesInRange(shot.point_w, radius, nearby);
+		for (ServerObject *object : nearby)
+		{
+			CreatureObject * const player = object ? object->asCreatureObject() : nullptr;
+			if (!player || !player->isPlayerControlled() || player->getKill() || !player->isInWorld() ||
+				ShipObject::getContainingShipObject(player) || recipients.count(player))
+				continue;
+			float const distance = shot.point_w.magnitudeBetween(player->findPosition_w());
+			if (!(distance <= radius))
+				continue;
+
+			// Query the same mixed ground/ship rules used by the damage script.
+			// An unavailable script or a failed check leaves permission unset.
+			ScriptParams args;
+			args.addParam(owner.getNetworkId());
+			args.addParam(shot.pilot);
+			args.addParam(player->getNetworkId());
+			args.addParam(0);
+			GameScriptObject::runOneScript("player.base.base_player", "checkGroundMissileEnemy", "OOOi*", args);
+			if (args.getIntParam(3) == 1)
+				recipients.emplace(player, distance);
+		}
+		return recipients;
+	}
+
+	void deliverGroundMissile(ShipObject const &owner, GroundMissile const &shot)
+	{
+		// Sample again at impact. OnShipWasHit routes proxy targets to their
+		// authority. A missile has no local collision coordinates, so the three
+		// floats carry blast distance, launch damage and the fired Vs. Armor.
+		for (auto const &entry : groundMissileRecipients(owner, shot))
+		{
+			ScriptParams params;
+			params.addParam(owner.getNetworkId());
+			params.addParam(shot.weaponIndex);
+			params.addParam(true);
+			params.addParam(shot.missileType);
+			params.addParam(static_cast<int>(ShipChassisSlotType::SCST_invalid));
+			params.addParam(false);
+			params.addParam(entry.second);
+			params.addParam(shot.weaponDamage);
+			params.addParam(shot.vsArmor);
+			IGNORE_RETURN(entry.first->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
+		}
+	}
+
+	ServerObject * presentGroundMissile(Vector const &impact_w, GroundRecipients const &eligibleGroundEnemies)
 	{
 		Transform markerTransform = Transform::identity;
 		markerTransform.setPosition_p(impact_w);
@@ -687,11 +756,8 @@ namespace ProjectileManagerNamespace
 		marker->addToWorld();
 
 		StringId const warning("space/space_interaction", "incoming_missile");
-		for (CreatureObject const *recipient : eligibleGroundEnemies)
-		{
-			if (recipient && recipient->isPlayerControlled() && !ShipObject::getContainingShipObject(recipient))
-				Chat::sendSystemMessage(*recipient, warning, Unicode::emptyString);
-		}
+		for (auto const &entry : eligibleGroundEnemies)
+			Chat::sendSystemMessage(*entry.first, warning, Unicode::emptyString);
 		return marker;
 	}
 
@@ -700,9 +766,10 @@ namespace ProjectileManagerNamespace
 	class AtmosphericSpaceBomb
 	{
 	public:
-		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact, ServerObject *marker) :
+		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact, ServerObject *marker, GroundMissile const &shot) :
 			m_owner(&owner),
 			m_marker(marker),
+			m_groundMissile(shot),
 			m_missileId(missileId),
 			m_timeToImpact(timeToImpact)
 		{
@@ -720,6 +787,9 @@ namespace ProjectileManagerNamespace
 			if (!owner)
 				return false;
 
+			if (m_groundMissile.weaponIndex >= 0)
+				deliverGroundMissile(*owner, m_groundMissile);
+
 			UpdateMissileMessage const impactMessage(m_missileId, NetworkId::cms_invalid, 0, UpdateMissileMessage::UT_hit);
 			sendAtmosphericMissileMessage(*owner, impactMessage);
 			return false;
@@ -728,6 +798,7 @@ namespace ProjectileManagerNamespace
 	private:
 		Watcher<ShipObject> m_owner;
 		Watcher<ServerObject> m_marker;
+		GroundMissile m_groundMissile;
 		int m_missileId;
 		float m_timeToImpact;
 	};
@@ -846,7 +917,6 @@ bool ProjectileManager::resolveGroundMissileImpact(ShipObject const &owner, Vect
 
 bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p, Vector const * const groundImpact_w)
 {
-	UNREF(pilotClient);
 	if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || ServerWorld::isSpaceScene() ||
 		!owner.isPlayerShip() || !owner.getObjVars().hasItem("atmosphericFlight.active") || owner.isTurret(weaponIndex) ||
 		(missileType != 12 && missileType != 13))
@@ -873,12 +943,26 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 	float const distance = source_w.magnitudeBetween(impact_w);
 	float const timeToImpact = std::max(MissileManager::getInstance().getMinTimeByMissileType(missileType), distance / speed);
 	ServerObject *marker = nullptr;
+	GroundMissile shot;
 	if (groundImpact_w)
 	{
-		// SWG-562 leaves warning eligibility unsettled. Never infer recipients
-		// from the ship observer list or send the warning to bystanders.
-		std::set<CreatureObject const *> const eligibleGroundEnemies;
-		marker = presentGroundMissile(impact_w, eligibleGroundEnemies);
+		CreatureObject const * const pilot = owner.getPilot();
+		if (!pilot || pilot != pilotClient.getCharacterObject())
+			return false;
+		shot.pilot = pilot->getNetworkId();
+		shot.point_w = impact_w;
+		shot.weaponIndex = weaponIndex;
+		shot.missileType = missileType;
+		shot.vsArmor = owner.getWeaponEffectivenessArmor(ShipChassisSlotType::SCST_weapon_first + weaponIndex);
+
+		ScriptParams args;
+		args.addParam(owner.getNetworkId());
+		args.addParam(weaponIndex);
+		args.addParam(missileType);
+		args.addParam(0.0f);
+		GameScriptObject::runOneScript("player.base.base_player", "captureGroundMissileDamage", "Oiif*", args);
+		shot.weaponDamage = args.getFloatParam(3);
+		marker = presentGroundMissile(impact_w, groundMissileRecipients(owner, shot));
 		if (!marker)
 			return false;
 	}
@@ -890,7 +974,7 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 	CreateMissileMessage const createMessage(missileId, owner.getNetworkId(), NetworkId::cms_invalid,
 		source_w, impact_w, static_cast<int>(ceil(timeToImpact)), missileType, weaponIndex, ShipChassisSlotType::SCST_invalid);
 	sendAtmosphericMissileMessage(owner, createMessage);
-	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact, marker));
+	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact, marker, shot));
 	return true;
 }
 
