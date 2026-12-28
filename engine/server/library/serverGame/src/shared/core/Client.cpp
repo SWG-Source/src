@@ -919,6 +919,34 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
             }
                 //----------------------------------------------------------------------
 
+            case constcrc("LoadGroundMissileLauncher") : {
+                Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
+                GenericValueTypeMessage<std::pair<NetworkId, NetworkId>> const msg(ri);
+                CreatureObject *const player = dynamic_cast<CreatureObject *>(getCharacterObject());
+                ServerObject const *const inventory = player ? player->getInventory() : nullptr;
+                ServerObject *const launcher = dynamic_cast<ServerObject *>(NetworkIdManager::getObjectById(msg.getValue().first));
+                ServerObject *const pack = dynamic_cast<ServerObject *>(NetworkIdManager::getObjectById(msg.getValue().second));
+                if (!inventory || !player->isAuthoritative() || !launcher || !pack ||
+                    !launcher->isAuthoritative() || !pack->isAuthoritative() ||
+                    launcher->isInSecureTrade() || pack->isInSecureTrade() ||
+                    !ContainerInterface::isNestedWithin(*launcher, inventory->getNetworkId()) ||
+                    !ContainerInterface::isNestedWithin(*pack, inventory->getNetworkId()) ||
+                    std::string(launcher->getTemplateName()) != "object/tangible/item/ground_air_rocket.iff" ||
+                    pack->getGameObjectType() != SharedObjectTemplate::GOT_ship_component_missilepack)
+                    break;
+
+                // The script revalidates both items before consuming the pack.
+                ScriptParams params;
+                params.addParam(player->getNetworkId(), "player");
+                params.addParam(pack->getNetworkId(), "pack");
+                ScriptDictionaryPtr dictionary;
+                GameScriptObject::makeScriptDictionary(params, dictionary);
+                if (dictionary && launcher->getScriptObject())
+                    IGNORE_RETURN(launcher->getScriptObject()->handleMessage("loadDroppedPack", dictionary));
+                break;
+            }
+                //----------------------------------------------------------------------
+
             case constcrc("ShowBackpack") : {
                 Archive::ReadIterator ri = static_cast<const GameNetworkMessage &>(message).getByteStream().begin();
                 GenericValueTypeMessage <std::pair<NetworkId, bool>> const msg(ri);
