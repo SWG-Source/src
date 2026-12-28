@@ -929,8 +929,8 @@ bool GameServer::syncEndgameStage(Client const * entering)
 		}
 	}
 
-	if (scene == "endor" && stage)
-		ServerBuildoutManager::retryEndorStarts(stage == 2);
+	if (!tatooine && stage)
+		ServerBuildoutManager::retryEndgameStarts(stage == 2);
 
 	if (changed || entering)
 	{

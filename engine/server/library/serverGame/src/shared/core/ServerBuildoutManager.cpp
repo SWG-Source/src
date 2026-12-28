@@ -104,7 +104,7 @@ namespace ServerBuildoutManagerNamespace
 	bool s_installed = false;
 	std::vector<AreaInfo> s_areas;
 	ServerEventMap s_eventObjects;
-	std::set<std::string> s_pendingEndorStarts;
+	std::set<std::string> s_pendingEndgameStarts;
 	// ----------------------------------------------------------------------
 
 	void remove();
@@ -389,7 +389,7 @@ void ServerBuildoutManagerNamespace::remove()
 	s_areas.clear();
 	s_installed = false;
 	s_eventObjects.clear();
-	s_pendingEndorStarts.clear();
+	s_pendingEndgameStarts.clear();
 }
 
 // ----------------------------------------------------------------------
@@ -1229,14 +1229,14 @@ bool ServerBuildoutManager::hasUnloadingEventObjects(std::string const & eventNa
 
 // ----------------------------------------------------------------------
 
-void ServerBuildoutManager::retryEndorStarts(bool restartStage)
+void ServerBuildoutManager::retryEndgameStarts(bool restartStage)
 {
-	if (s_pendingEndorStarts.empty())
+	if (s_pendingEndgameStarts.empty())
 		return;
 
-	if (s_pendingEndorStarts.count("endgame"))
+	if (s_pendingEndgameStarts.count("endgame"))
 		onEventStarted("endgame");
-	if (restartStage && s_pendingEndorStarts.count("eow_restart_layout"))
+	if (restartStage && s_pendingEndgameStarts.count("eow_restart_layout"))
 		onEventStarted("eow_restart_layout");
 }
 
@@ -1252,16 +1252,19 @@ void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 	if (iter == s_eventObjects.end())
 		return; // Perhaps we should print a warning here? Would we ever have an event with no server side event objects?
 
-	// An immediate replay can still find the last fort's IDs in the registry.
-	// Defer the whole group so a new cell never attaches to a retiring building.
-	if (ServerWorld::getSceneId() == "endor" && (eventName == "endgame" || eventName == "eow_restart_layout"))
+	// On immediate replay, old IDs can outlive the start notification.
+	// Defer the entire group so no city markers are skipped and no fort
+	// cells attach to a retiring building.
+	std::string const & scene = ServerWorld::getSceneId();
+	if ((eventName == "endgame" && (scene == "endor" || scene == "corellia" || scene == "naboo")) ||
+	    (eventName == "eow_restart_layout" && scene == "endor"))
 	{
 		if (hasUnloadingEventObjects(eventName))
 		{
-			s_pendingEndorStarts.insert(eventName);
+			s_pendingEndgameStarts.insert(eventName);
 			return;
 		}
-		s_pendingEndorStarts.erase(eventName);
+		s_pendingEndgameStarts.erase(eventName);
 	}
 
 	std::list< ServerEventAreaInfo >* eventList = &(*iter).second;
@@ -1505,7 +1508,7 @@ void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 
 void ServerBuildoutManager::onEventStopped(std::string const & eventName)
 {
-	s_pendingEndorStarts.erase(eventName);
+	s_pendingEndgameStarts.erase(eventName);
 	if (s_eventObjects.empty())
 		return;
 
