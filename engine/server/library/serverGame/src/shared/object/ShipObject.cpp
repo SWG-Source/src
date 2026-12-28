@@ -1441,6 +1441,36 @@ bool ShipObject::hasAmmoForAShot(int const weaponIndex) const
 
 // ----------------------------------------------------------------------
 
+void ShipObject::fireMissileAtGround(Client const &pilotClient)
+{
+	if (ServerWorld::isSpaceScene() || !ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() ||
+		!isPlayerShip() || !isAuthoritative() || !isInWorld() || isUnloading() || getKill() ||
+		!getObjVars().hasItem("atmosphericFlight.active") || hasCondition(TangibleObject::C_docking) ||
+		(isInvulnerable() && !pilotClient.isGod()))
+		return;
+
+	CreatureObject const * const pilot = getPilot();
+	if (!pilot || pilot != pilotClient.getCharacterObject())
+		return;
+
+	// This request contains neither a slot nor a transform. Use one ready pilot
+	// weapon and the authoritative ship transform with the existing bomb path.
+	for (int i = 0; i < ShipChassisSlotType::cms_numWeaponIndices; ++i)
+	{
+		if (!isMissile(i) || isTurret(i) || !canFireShot(i))
+			continue;
+
+		uint32 const ammo = getWeaponAmmoType(static_cast<int>(ShipChassisSlotType::SCST_weapon_first) + i);
+		if (ammo == 12 || ammo == 13)
+		{
+			internalHandleFireShot(&pilotClient, i, getTransform_o2p(), 0, false, NetworkId::cms_invalid, ShipChassisSlotType::SCST_invalid, false);
+			return;
+		}
+	}
+}
+
+// ----------------------------------------------------------------------
+
 void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool const fromAutoTurret)
 {
 	if (!canFireShot(weaponIndex))

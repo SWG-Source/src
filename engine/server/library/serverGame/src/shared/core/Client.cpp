@@ -695,6 +695,13 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
 
                 //----------------------------------------------------------------------
 
+            case constcrc("FireMissileAtGround") : {
+                ShipObject *const ship = ShipObject::getContainingShipObject(getCharacterObject());
+                if (ship)
+                    ship->fireMissileAtGround(*this);
+                break;
+            }
+
             case constcrc("CreateProjectileMessage") : {
                 Archive::ReadIterator readIterator = static_cast<GameNetworkMessage const &>(message).getByteStream().begin();
                 CreateProjectileMessage const createProjectileMessage(readIterator);

@@ -146,6 +146,8 @@ public:
 	void setWeaponRefireTimerPercent(int weaponId, float refireTimerPercent);
 	bool isBeamWeapon(int weaponIndex);
 	
+	void fireMissileAtGround(Client const &pilotClient);
+
 	//-- Create a projectile from an authoritative client
 	void enqueueFireShotClient(Client const &gunnerClient, int weaponIndex, Transform const & transform_p, int targetComponent, uint32 syncStampLong);
 
