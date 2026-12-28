@@ -21,6 +21,20 @@
 
 // ======================================================================
 
+namespace
+{
+	bool guildSquadOpponents(CreatureObject const &a, CreatureObject const &b)
+	{
+		if (&a == &b || !a.getGuildId() || a.getGuildId() != b.getGuildId())
+			return false;
+		int const first = a.getGuildSquadPvpSides();
+		if (!first)
+			return false;
+		int const second = b.getGuildSquadPvpSides();
+		return ((first >> 6) & second) || ((second >> 6) & first);
+	}
+}
+
 bool PvpRuleSetNormal::canAttack(TangibleObject const &actor, TangibleObject const &target) const
 {
 	// people can never hurt themselves
@@ -184,6 +198,9 @@ bool PvpRuleSetNormal::canAttack(TangibleObject const &actor, TangibleObject con
 	// guild and militia rules only apply to creature vs. creature
 	if (creatureActor && creatureTarget)
 	{
+		if (guildSquadOpponents(*creatureActor, *creatureTarget))
+			return true;
+
 		// guild members may attack members of other guilds which have declared war on their guild,
 		// but only if neither guild members is in a guild war "cool down" period
 		if (GuildInterface::hasDeclaredWarAgainst(creatureTarget->getGuildId(), creatureActor->getGuildId())
@@ -374,6 +391,9 @@ void PvpRuleSetNormal::getAttackRepercussions(TangibleObject const &actor, Tangi
 			return;
 		}
 
+		if (guildSquadOpponents(*creatureActor, *creatureTarget))
+			return;
+
 		// attacks between guild war members have no repercussions, but only if
 		// both the guild war members are not in the guild war "cool down" period
 		if (GuildInterface::hasDeclaredWarAgainst(creatureActor->getGuildId(), creatureTarget->getGuildId())
@@ -552,6 +572,9 @@ bool PvpRuleSetNormal::isEnemy(TangibleObject const &actor, TangibleObject const
 	// guild and militia rules only apply to creature vs. creature
 	if (creatureActor && creatureTarget)
 	{
+		if (guildSquadOpponents(*creatureActor, *creatureTarget))
+			return true;
+
 		// guild members are enemies of other guilds which have declared war on their guild,
 		// but only if neither guild members is in a guild war "cool down" period
 		// being an enemy sets the client's "default action" to death blow for incapacitated players in a guild war

@@ -387,6 +387,7 @@ public:
 	void                            setGuildId(int guildId);
 	uint32_t                        getTimeToUpdateGuildWarPvpStatus() const;
 	void                            setTimeToUpdateGuildWarPvpStatus(uint32_t timeToUpdateGuildWarPvpStatus);
+	int                             getGuildSquadPvpSides() const;
 	bool                            getGuildWarEnabled() const;
 	void                            setGuildWarEnabled(bool guildWarEnabled);
 	int                             getMilitiaOfCityId() const;
@@ -865,6 +866,10 @@ private:
 	Archive::AutoDeltaVariable<uint32_t> m_timeToUpdateGuildWarPvpStatus;
 
 	Archive::AutoDeltaVariableObserver<bool, PvpUpdateObserver, CreatureObject> m_guildWarEnabled;
+
+	// Local display invalidation only. Combat always reads the current roster and settings.
+	uint32_t m_lastSquadCheck = 0;
+	int m_lastSquadSides = 0;
 	Archive::AutoDeltaVariableObserver<int, PvpUpdateObserver, CreatureObject> m_militiaOfCityId;
 	Archive::AutoDeltaVariableObserver<int, PvpUpdateObserver, CreatureObject> m_locatedInCityId;
 	Archive::AutoDeltaVariableObserver<NetworkId, PvpUpdateObserver, CreatureObject> m_masterId;

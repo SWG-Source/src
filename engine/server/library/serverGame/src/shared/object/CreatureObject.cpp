@@ -51,6 +51,7 @@
 #include "serverGame/PlayerCreatureController.h"
 #include "serverGame/PlayerObject.h"
 #include "serverGame/PvpInternal.h"
+#include "serverGame/PvpUpdateObserver.h"
 #include "serverGame/Region.h"
 #include "serverGame/RegionMaster.h"
 #include "serverGame/ReportManager.h"
@@ -2792,6 +2793,23 @@ float CreatureObject::alter(float time)
 	float const result = TangibleObject::alter(time);
 
 	m_regionFlagTimer.updateNoReset(time); // Update our notify timer.
+
+	// Rank edits, pair toggles and timer expiry do not change the normal war flag.
+	// Refresh both sides of observed PvP relationships when the eligible sides change.
+	if (isPlayerControlled() && (getGuildId() || m_lastSquadSides))
+	{
+		uint32_t const now = ServerClock::getInstance().getGameTimeSeconds();
+		if (now != m_lastSquadCheck)
+		{
+			m_lastSquadCheck = now;
+			int const sides = getGuildSquadPvpSides();
+			if (sides != m_lastSquadSides)
+			{
+				m_lastSquadSides = sides;
+				PvpUpdateObserver observer(this, Archive::ADOO_generic);
+			}
+		}
+	}
 
 	if (isPlayerControlled() && (isIncapacitated() || isDead()))
 	{
@@ -8739,6 +8757,51 @@ void CreatureObject::setTimeToUpdateGuildWarPvpStatus(uint32_t timeToUpdateGuild
 }
 
 //-----------------------------------------------------------------------
+
+int CreatureObject::getGuildSquadPvpSides() const
+{
+	int const guildId = getGuildId();
+	if (guildId <= 0 || !isPlayerControlled())
+		return 0;
+	GuildObject const * const master = ServerUniverse::getInstance().getMasterGuildObject();
+	GuildMemberInfo const * const member = master ? master->getGuildMemberInfo(guildId, getNetworkId()) : nullptr;
+	if (!member || !(member->m_permissions & GuildInterface::Member))
+		return 0;
+
+	// SWG-290 master record: revision, enabled mask, then six five-integer rows.
+	// The lower six bits represent the left sides of AB AC AD BC BD CD, the upper six the right.
+	int left = 0;
+	int right = 0;
+	for (int i = 0, pair = 1; i < 3; ++i)
+		for (int j = i + 1; j < 4; ++j, pair <<= 1)
+		{
+			if (member->m_rank.testBit(75 + i))
+				left |= pair;
+			if (member->m_rank.testBit(75 + j))
+				right |= pair;
+		}
+	if (!(left | right))
+		return 0;
+	int readyAt = 0;
+	if (getObjVars().getItem("guild.squadReadyAt", readyAt) && readyAt > ::time(nullptr))
+		return 0;
+	std::vector<int> state;
+	if (!master->getObjVars().getItem("guildSquadPvp." + std::to_string(guildId), state) ||
+		state.size() != 32 || state[0] < 0 || state[1] <= 0 || state[1] > 63)
+		return 0;
+	// Reject the same malformed records as guild_squad_pvp.read().
+	for (size_t row = 2; row < state.size(); row += 5)
+	{
+		if (state[row] != 0 && state[row] != 3 && state[row] != 4)
+			return 0;
+		for (size_t column = 1; column < 5; ++column)
+			if (state[row + column] < 0)
+				return 0;
+	}
+	return (left & state[1]) | ((right & state[1]) << 6);
+}
+
+// ----------------------------------------------------------------------
 
 void CreatureObject::setGuildWarEnabled(bool guildWarEnabled)
 {
