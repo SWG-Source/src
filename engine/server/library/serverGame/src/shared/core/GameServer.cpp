@@ -233,6 +233,7 @@
 
 #include "sharedFoundation/CrcConstexpr.hpp"
 
+#include <algorithm>
 #include <limits>
 
 //-----------------------------------------------------------------------
@@ -374,6 +375,7 @@ m_databaseProcessConnection           (0),
 m_pendingDatabaseProcessConnection    (0),
 m_taskManagerConnection               (),
 m_clients                             (new ClientMap),
+m_endgameStage                        (0),
 m_clientService                       (),
 m_clusterName                         (),
 m_clusterId                           (0),
@@ -863,6 +865,77 @@ void GameServer::loadTerrain ()
 	}
 
 	terrainObject->addToWorld();
+
+	// A terrain reload replaces the appearance, not the party or its guests.
+	if (m_endgameStage && proceduralTerrainAppearance && ServerWorld::getSceneId() == "tatooine" && syncEndgameStage())
+		proceduralTerrainAppearance->setJabbaPartyActive(true);
+}
+
+// ----------------------------------------------------------------------
+
+// The universe event and its stage can arrive in either order. Do not
+// activate on a stale token, or infer the freeze before the stage is set.
+bool GameServer::syncEndgameStage(Client const * entering)
+{
+	std::string const & scene = ServerWorld::getSceneId();
+	bool const tatooine = scene == "tatooine";
+	if (!tatooine && scene != "endor" && scene != "corellia" && scene != "naboo")
+		return false;
+
+	int stage = 0;
+	PlanetObject * const planet = ServerUniverse::getInstance().getTatooinePlanet();
+	if (planet && planet->getCurrentEvents().find("endgame") != std::string::npos)
+	{
+		char const * const enabled = ConfigFile::getKeyString("GameServer", "endgame", "false");
+		if (strcmp(enabled, "true") == 0 || strcmp(enabled, "1") == 0)
+		{
+			std::vector<std::string> events;
+			planet->parseCurrentEventsList(events);
+			int value = 0;
+			if (std::find(events.begin(), events.end(), "endgame") != events.end()
+			    && planet->getObjVars().getItem("endgame.stage", value) && (value == 1 || value == 2))
+				stage = value;
+		}
+	}
+
+	bool const wasActive = m_endgameStage != 0;
+	if (tatooine && wasActive != (stage != 0))
+	{
+		TerrainObject * const object = TerrainObject::getInstance();
+		ProceduralTerrainAppearance * const terrain = object ? dynamic_cast<ProceduralTerrainAppearance *>(object->getAppearance()) : nullptr;
+		if (terrain)
+			terrain->setJabbaPartyActive(stage != 0);
+		else
+			stage = 0; // Never release guests without their ground. Retry on the next update.
+	}
+
+	bool const changed = m_endgameStage != stage;
+	if (changed)
+	{
+		m_endgameStage = stage;
+		// On Tatooine the stage edge owns the event buildouts. The level
+		// change from freeze to restart must not instantiate them twice.
+		if (tatooine && wasActive != (stage != 0))
+		{
+			if (stage)
+				ServerBuildoutManager::onEventStarted("endgame");
+			else
+				ServerBuildoutManager::onEventStopped("endgame");
+		}
+	}
+
+	if (changed || entering)
+	{
+		GenericValueTypeMessage<std::pair<std::string, int> > const message("EndgameStage", std::make_pair(scene, stage));
+		if (entering)
+			entering->send(message, true);
+		if (changed)
+			for (ClientMap::const_iterator i = m_clients->begin(); i != m_clients->end(); ++i)
+				if (i->second != entering && i->second->getIsReady())
+					i->second->send(message, true);
+	}
+
+	return stage != 0;
 }
 
 // ----------------------------------------------------------------------
@@ -4167,6 +4240,8 @@ void GameServer::run(void)
 
 		{
 			PROFILER_AUTO_BLOCK_DEFINE("ServerWorld::update");
+			// The planet stage can change without an event-list callback.
+			IGNORE_RETURN(getInstance().syncEndgameStage());
 			ServerWorld::update(Clock::frameTime());
 		}
 

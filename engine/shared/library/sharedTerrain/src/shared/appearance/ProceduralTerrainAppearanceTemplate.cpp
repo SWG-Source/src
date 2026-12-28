@@ -24,6 +24,7 @@
 #include "sharedUtility/BakedTerrain.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,20 @@
 
 namespace
 {
+	// The archived terrain may include this holiday layer permanently enabled.
+	// Retain every unrelated rule, including the selected Life Day variant.
+	void removeArchivedPartyLayer (TerrainGenerator& generator, char const* fileName)
+	{
+		if (!fileName || std::strcmp (fileName, "terrain/tatooine.trn") != 0)
+			return;
+		for (int i = generator.getNumberOfLayers () - 1; i >= 0; --i)
+		{
+			char const* const name = generator.getLayer (i)->getName ();
+			if (name && std::strcmp (name, "jabba_party") == 0)
+				generator.removeLayer (i);
+		}
+	}
+
 	struct StaticFloraSampleFileHeader
 	{
 		char  terrainName[64];
@@ -938,6 +953,7 @@ void ProceduralTerrainAppearanceTemplate::_load(Iff& iff, Tag version)
 		NOT_NULL (!m_terrainGenerator);
 		m_terrainGenerator = new TerrainGenerator ();
 		m_terrainGenerator->load (iff);
+		removeArchivedPartyLayer (*m_terrainGenerator, AppearanceTemplate::getName ());
 
 		NOT_NULL (!m_bakedTerrain);
 		m_bakedTerrain = new BakedTerrain ();

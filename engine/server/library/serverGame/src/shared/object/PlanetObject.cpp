@@ -2148,7 +2148,10 @@ void PlanetObject::EventsUpdatedCallback::modified(PlanetObject &/*target*/, std
 			if(!found)
 			{
 				DEBUG_WARNING(ms_printEventDebug, ("------- PlanetObject - Trying to stop Event %s -------\n", oldList[i].c_str()));
-				ServerBuildoutManager::onEventStopped(oldList[i]);
+				if (oldList[i] == "endgame" && ServerWorld::getSceneId() == "tatooine")
+					IGNORE_RETURN(GameServer::getInstance().syncEndgameStage());
+				else
+					ServerBuildoutManager::onEventStopped(oldList[i]);
 			}
 		}
 
@@ -2170,7 +2173,10 @@ void PlanetObject::EventsUpdatedCallback::modified(PlanetObject &/*target*/, std
 			if(!found)
 			{
 				DEBUG_WARNING(ms_printEventDebug, ("------- PlanetObject - Trying to start Event %s -------\n", newList[i].c_str()));
-				ServerBuildoutManager::onEventStarted(newList[i]);
+				if (newList[i] == "endgame" && ServerWorld::getSceneId() == "tatooine")
+					IGNORE_RETURN(GameServer::getInstance().syncEndgameStage());
+				else
+					ServerBuildoutManager::onEventStarted(newList[i]);
 			}
 		}
 	}

@@ -116,6 +116,7 @@ public:
 	void                         setCommandLine(const std::string &);
 	
 	void                         loadTerrain ();
+	bool                         syncEndgameStage(Client const * entering = nullptr);
 
 	std::vector<uint32> const &getAllGameServerPids() const;
 	bool                         hasConnectionsToOtherGameServers() const;
@@ -202,6 +203,7 @@ private:
 	DatabaseProcessConnection *     m_pendingDatabaseProcessConnection;
 	TaskManagerConnection *         m_taskManagerConnection;    
 	ClientMap *                     m_clients;
+	int                             m_endgameStage;
 	Service *                       m_clientService;
 	std::string                     m_clusterName;
 	uint8                           m_clusterId;

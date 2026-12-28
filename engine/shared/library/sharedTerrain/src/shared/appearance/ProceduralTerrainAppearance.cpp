@@ -24,6 +24,8 @@
 #include "sharedObject/AlterResult.h"
 #include "sharedObject/AppearanceTemplateList.h"
 #include "sharedObject/World.h"
+#include "sharedTerrain/AffectorHeight.h"
+#include "sharedTerrain/Boundary.h"
 #include "sharedTerrain/ConfigSharedTerrain.h"
 #include "sharedTerrain/ProceduralTerrainAppearanceTemplate.h"
 #include "sharedTerrain/TerrainObject.h"
@@ -476,6 +478,7 @@ ProceduralTerrainAppearance::ProceduralTerrainAppearance (const ProceduralTerrai
 	maximumNumberOfChunksAlongSide (0),
 	proceduralTerrainAppearanceTemplate (appearanceTemplate),
 	m_runTimeRuleList (new RunTimeRuleList),
+	m_jabbaPartyLayer (0),
 	m_chunksGeneratedThisFrame (0),
 	m_server (false),
 	m_floraMap (new FloraMap),
@@ -517,6 +520,14 @@ ProceduralTerrainAppearance::ProceduralTerrainAppearance (const ProceduralTerrai
 
 ProceduralTerrainAppearance::~ProceduralTerrainAppearance ()
 {
+	// The template and its generator can outlive a scene.
+	if (m_jabbaPartyLayer)
+	{
+		removeLayer (m_jabbaPartyLayer);
+		delete m_jabbaPartyLayer;
+		m_jabbaPartyLayer = 0;
+	}
+
 	//-- delete clear flora map
 	DEBUG_WARNING (!m_clearCollidableFloraMap->empty (), ("ProceduralTerrainAppearance: %zu clear flora objects leaked\n", m_clearCollidableFloraMap->size ()));
 	delete m_clearCollidableFloraMap;
@@ -955,6 +966,47 @@ void ProceduralTerrainAppearance::removeLayer (const TerrainGenerator::Layer* la
 	else
 		DEBUG_WARNING (true, ("run-time rule %s not found", layer->getName ()));
 }  //lint !e1762  // function could be made const
+
+//-------------------------------------------------------------------
+
+// The event layer in the closing Tatooine file uses a fixed target height.
+// Unlike a building foundation, it must not sample the ground under its centre.
+void ProceduralTerrainAppearance::setJabbaPartyActive (bool active)
+{
+	if (active == (m_jabbaPartyLayer != 0))
+		return;
+
+	Rectangle2d extent;
+	if (active)
+	{
+		BoundaryCircle* const boundary = new BoundaryCircle;
+		boundary->setCircle (-6248.f, -3400.f, 70.f);
+		boundary->setFeatherFunction (TGFF_easeInOut);
+		boundary->setFeatherDistance (0.383f);
+
+		AffectorHeightConstant* const plateau = new AffectorHeightConstant;
+		plateau->setOperation (TGO_replace);
+		plateau->setHeight (20.f);
+
+		m_jabbaPartyLayer = new TerrainGenerator::Layer;
+		m_jabbaPartyLayer->setName ("jabba_party");
+		m_jabbaPartyLayer->addBoundary (boundary);
+		m_jabbaPartyLayer->addAffector (plateau);
+		m_jabbaPartyLayer->setModificationHeight (20.f);
+		addLayer (m_jabbaPartyLayer);
+		prepareGenerator ();
+		extent = m_jabbaPartyLayer->getExtent ();
+	}
+	else
+	{
+		extent = m_jabbaPartyLayer->getExtent ();
+		removeLayer (m_jabbaPartyLayer);
+		delete m_jabbaPartyLayer;
+		m_jabbaPartyLayer = 0;
+		prepareGenerator ();
+	}
+	invalidateRegion (extent);
+}
 
 //-------------------------------------------------------------------
 

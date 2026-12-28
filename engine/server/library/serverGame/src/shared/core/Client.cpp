@@ -755,6 +755,7 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
                 //----------------------------------------------------------------------
 
             case constcrc("CmdSceneReady") : {
+                IGNORE_RETURN(GameServer::getInstance().syncEndgameStage(this));
                 m_isReady = true;
                 primaryControlledObject->onClientReady(this);
                 break;

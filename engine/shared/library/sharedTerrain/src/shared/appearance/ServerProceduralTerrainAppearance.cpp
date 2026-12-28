@@ -985,8 +985,8 @@ void ServerProceduralTerrainAppearance::invalidateRegion (const Rectangle2d& ext
 			if (iter != end)
 			{
 				delete iter->second;
-				m_chunkMap->erase (iter);
 				m_chunksCreatedThisFrame->erase(iter->first);
+				m_chunkMap->erase (iter);
 			}
 			else
 				DEBUG_WARNING (true, ("trying to delete non-existant chunk"));
@@ -1252,8 +1252,8 @@ void ServerProceduralTerrainAppearance::purgeChunks()
 		ChunkMap::iterator iter = m_chunkMap->begin ();
 
 		delete iter->second;
-		m_chunkMap->erase (iter);
 		m_chunksCreatedThisFrame->erase(iter->first);
+		m_chunkMap->erase (iter);
 	}
 }
 

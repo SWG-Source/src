@@ -843,6 +843,12 @@ void ServerBuildoutManagerNamespace::instantiateAreaNode(AreaInfo const &areaInf
 	if (planetObject)
 		planetObject->parseCurrentEventsList(events);
 
+	// A persisted event token alone must not admit guests on startup.
+	// Register their rows below so a later stage change can release them.
+	if (areaInfo.buildoutArea.getRequiredEventName() == "endgame" && ServerWorld::getSceneId() == "tatooine"
+	    && !GameServer::getInstance().syncEndgameStage())
+		events.erase(std::remove(events.begin(), events.end(), "endgame"), events.end());
+
 	for (std::vector<BuildoutRow>::const_iterator rowIter = areaInfo.buildoutRows.begin(); rowIter != areaInfo.buildoutRows.end(); ++rowIter)
 	{
 		BuildoutRow const &buildoutRow = *rowIter;

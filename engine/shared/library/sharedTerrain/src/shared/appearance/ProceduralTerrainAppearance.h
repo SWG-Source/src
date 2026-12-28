@@ -302,6 +302,7 @@ public:
 	void                  addLayer (const TerrainGenerator::Layer* layer);
 	void                  removeLayer (const TerrainGenerator::Layer* layer);
 	void                  prepareGenerator ();
+	void                  setJabbaPartyActive (bool active);
 	float                 generateHeight_expensive (const Vector2d& position_w);
 
 	virtual void          addClearCollidableFloraObject (const Object* object, const Vector& position_w, float radius);
@@ -388,6 +389,7 @@ protected:
 
 	typedef std::vector<TerrainGenerator::Layer*> RunTimeRuleList;
 	RunTimeRuleList*      m_runTimeRuleList;
+	TerrainGenerator::Layer* m_jabbaPartyLayer;
 
 	int                   m_chunksGeneratedThisFrame;
 
