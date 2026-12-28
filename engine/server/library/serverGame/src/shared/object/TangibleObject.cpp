@@ -2150,6 +2150,20 @@ int TangibleObject::alterHitPoints(int delta, bool ignoreInvulnerable,
 		if (isDisabled() || (!ignoreInvulnerable && TangibleObject::isInvulnerable()))
 			return 0;
 
+		// The Endor objectives can be selected by ships. Reject ineligible damage
+		// here, before a direct hit or splash can fire the disabled callback.
+		if (delta < 0 && hasCondition(0x40000000) && getScriptObject() &&
+			getScriptObject()->hasScript("event.endgame.endor_generator"))
+		{
+			ScriptParams args;
+			args.addParam(getNetworkId());
+			args.addParam(source);
+			args.addParam(0);
+			GameScriptObject::runOneScript("event.endgame.endor_generator", "checkEndorDamage", "OOi*", args);
+			if (args.getIntParam(2) != 1)
+				return 0;
+		}
+
 		int totalHitPoints = getMaxHitPoints();
 		int totalDamageTaken = m_damageTaken.get() - delta;
 

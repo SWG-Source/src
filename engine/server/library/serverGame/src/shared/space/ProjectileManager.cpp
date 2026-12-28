@@ -690,14 +690,21 @@ namespace ProjectileManagerNamespace
 
 	typedef std::map<CreatureObject *, float> GroundRecipients;
 
+	float const groundMissileRadius = 32.0f;
+
+	bool validGroundMissile(ShipObject const &owner, GroundMissile const &shot)
+	{
+		return ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() && owner.getPilot() &&
+			owner.getPilot()->getNetworkId() == shot.pilot && owner.getObjVars().hasItem("atmosphericFlight.active");
+	}
+
 	GroundRecipients groundMissileRecipients(ShipObject const &owner, GroundMissile const &shot)
 	{
 		GroundRecipients recipients;
-		if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || !owner.getPilot() ||
-			owner.getPilot()->getNetworkId() != shot.pilot || !owner.getObjVars().hasItem("atmosphericFlight.active"))
+		if (!validGroundMissile(owner, shot))
 			return recipients;
 
-		float const radius = 32.0f;
+		float const radius = groundMissileRadius;
 		std::vector<ServerObject *> nearby;
 		ServerWorld::findPlayerCreaturesInRange(shot.point_w, radius, nearby);
 		for (ServerObject *object : nearby)
@@ -729,7 +736,7 @@ namespace ProjectileManagerNamespace
 		// Sample again at impact. OnShipWasHit routes proxy targets to their
 		// authority. A missile has no local collision coordinates, so the three
 		// floats carry blast distance, launch damage and the fired Vs. Armor.
-		for (auto const &entry : groundMissileRecipients(owner, shot))
+		auto const deliver = [&owner, &shot](ServerObject &target, float distance)
 		{
 			ScriptParams params;
 			params.addParam(owner.getNetworkId());
@@ -738,10 +745,32 @@ namespace ProjectileManagerNamespace
 			params.addParam(shot.missileType);
 			params.addParam(static_cast<int>(ShipChassisSlotType::SCST_invalid));
 			params.addParam(false);
-			params.addParam(entry.second);
+			params.addParam(distance);
 			params.addParam(shot.weaponDamage);
 			params.addParam(shot.vsArmor);
-			IGNORE_RETURN(entry.first->getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
+			IGNORE_RETURN(target.getScriptObject()->trigAllScripts(Scripting::TRIG_SHIP_HIT, params));
+		};
+		for (auto const &entry : groundMissileRecipients(owner, shot))
+			deliver(*entry.first, entry.second);
+
+		// Do not add objectives to the player-only incoming missile warning list.
+		// Sample all marked generators at impact, including shots with no nearby players.
+		if (ServerWorld::getSceneId() != "endor" || !validGroundMissile(owner, shot))
+			return;
+
+		std::vector<ServerObject *> nearby;
+		ServerWorld::findNonCreaturesInRange(shot.point_w, groundMissileRadius, nearby);
+		for (ServerObject *object : nearby)
+		{
+			TangibleObject * const target = object ? object->asTangibleObject() : nullptr;
+			if (!target || !target->isInWorld() || target->getKill() || target->isUnloading() ||
+				!target->hasCondition(cs_atmosphericHqTurret) || !target->getScriptObject() ||
+				!target->getScriptObject()->hasScript("event.endgame.endor_generator"))
+				continue;
+
+			float const distance = shot.point_w.magnitudeBetween(target->findPosition_w());
+			if (distance < groundMissileRadius)
+				deliver(*target, distance);
 		}
 	}
 
