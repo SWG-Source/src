@@ -502,9 +502,18 @@ namespace ProjectileManagerNamespace
 			CreatureObject * const collidedCreature = target.asCreatureObject();
 			if (collidedCreature && !collidedCreature->isPlayerControlled())
 			{
-				CreatureObject * const rider = collidedCreature->getPrimaryMountingRider();
-				if (rider && rider->isPlayerControlled())
+				// Mounted players leave CollisionWorld. Honor the gunner's selected
+				// rider only while that player is still on the object actually hit.
+				TangibleObject * const selected = getSelectedGroundTarget();
+				CreatureObject * const rider = selected ? selected->asCreatureObject() : nullptr;
+				if (rider && rider->isPlayerControlled() && rider->getMountedCreature() == collidedCreature)
 					damageTarget = rider;
+				else
+				{
+					CreatureObject * const primary = collidedCreature->getPrimaryMountingRider();
+					if (primary && primary->isPlayerControlled())
+						damageTarget = primary;
+				}
 			}
 			ShipObject * const targetShip = damageTarget->asShipObject();
 
