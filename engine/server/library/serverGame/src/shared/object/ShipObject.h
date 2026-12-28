@@ -505,7 +505,7 @@ private:
 
 	float computeChassisComponentMassCurrent() const;
 
-	void internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool fromAutoTurret, bool groundRequest = false);
+	void internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool fromAutoTurret, Vector const *groundImpact_w = nullptr);
 
 	ShipComponentDataEngine const & getShipDataEngine() const;
 
@@ -551,6 +551,19 @@ private:
 	Archive::AutoDeltaVariable<float> m_maximumChassisHitPoints;
 
 	Timer * m_weaponRefireTimers;
+
+	struct GroundMissileWarmup
+	{
+		NetworkId pilot;
+		NetworkId target;
+		int weapon = -1;
+		uint32 component = 0;
+		uint32 ammo = 0;
+		uint64_t started = 0;
+	} m_groundMissile;
+
+	void launchGroundMissile(Client const &pilotClient, bool warmedUp);
+	void updateGroundMissileWarmup();
 
 	int m_numberOfHits;
 

@@ -17,6 +17,8 @@
 #include "serverGame/MissileManager.h"
 #include "serverGame/PlayerShipController.h"
 #include "serverGame/PvpInternal.h"
+#include "serverGame/Region.h"
+#include "serverGame/RegionMaster.h"
 #include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverNetworkMessages/GameConnectionServerMessages.h"
@@ -797,7 +799,52 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 
 //----------------------------------------------------------------------
 
-bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p, bool const groundRequest)
+bool ProjectileManager::resolveGroundMissileImpact(ShipObject const &owner, Vector &impact_w, bool &targeted)
+{
+	Vector const source_w = owner.findPosition_w();
+	impact_w = source_w;
+	targeted = false;
+	NetworkId const &targetId = owner.getPilotLookAtTarget();
+	if (targetId.isValid())
+	{
+		ServerObject const * const target = ServerObject::asServerObject(NetworkIdManager::getObjectById(targetId));
+		if (!target || !target->isInWorld() || target->getKill() || target->isUnloading())
+			return false;
+		if (!target->asShipObject())
+		{
+			if (!owner.checkLOSTo(*target))
+				return false;
+			targeted = true;
+			impact_w = target->findPosition_w();
+		}
+	}
+
+	TerrainObject const * const terrain = TerrainObject::getConstInstance();
+	float height = 0.0f;
+	if (!terrain || !terrain->getHeight(impact_w, height))
+		return false;
+	impact_w.y = height;
+	float const distance = source_w.magnitudeBetween(impact_w);
+	if (!(distance >= 250.0f && distance <= 500.0f))
+		return false;
+
+	// Match the battlefield regions used by atmospheric overflight checks.
+	static Unicode::String const prefix = Unicode::narrowToWide("pvp_battlefield_");
+	RegionMaster::RegionVector areas;
+	RegionMaster::getRegionsAtPoint(ServerWorld::getSceneId(), impact_w.x, impact_w.z, areas);
+	for (Region const *area : areas)
+	{
+		if (area && (area->getPvp() == RegionNamespace::RP_pvpBattlefield ||
+			area->getPvp() == RegionNamespace::RP_pveBattlefield ||
+			area->getName().compare(0, prefix.size(), prefix) == 0))
+			return false;
+	}
+	return true;
+}
+
+//----------------------------------------------------------------------
+
+bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p, Vector const * const groundImpact_w)
 {
 	UNREF(pilotClient);
 	if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || ServerWorld::isSpaceScene() ||
@@ -809,10 +856,15 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 	if (owner.findPosition_w().magnitudeBetween(source_w) > 100.0f)
 		return false;
 
-	float const range = std::min(400.0f, owner.getWeaponRange(weaponIndex));
 	Vector impact_w;
-	if (range <= 0.0f || !findAtmosphericSpaceBombImpact(source_w, transform_p.getLocalFrameK_p(), range, impact_w))
-		return false;
+	if (groundImpact_w)
+		impact_w = *groundImpact_w;
+	else
+	{
+		float const range = std::min(400.0f, owner.getWeaponRange(weaponIndex));
+		if (range <= 0.0f || !findAtmosphericSpaceBombImpact(source_w, transform_p.getLocalFrameK_p(), range, impact_w))
+			return false;
+	}
 
 	float const speed = MissileManager::getInstance().getSpeedByMissileType(missileType);
 	if (speed <= 0.0f)
@@ -821,7 +873,7 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 	float const distance = source_w.magnitudeBetween(impact_w);
 	float const timeToImpact = std::max(MissileManager::getInstance().getMinTimeByMissileType(missileType), distance / speed);
 	ServerObject *marker = nullptr;
-	if (groundRequest)
+	if (groundImpact_w)
 	{
 		// SWG-562 leaves warning eligibility unsettled. Never infer recipients
 		// from the ship observer list or send the warning to bystanders.

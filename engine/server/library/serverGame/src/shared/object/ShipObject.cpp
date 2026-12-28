@@ -565,6 +565,7 @@ void ShipObject::virtualOnReleaseAuthority()
 {
 	clearAtmosphericMotionHandoff();
 	m_atmosphericControlRestoreSecondsRemaining = 0.0f;
+	m_groundMissile.weapon = -1;
 	logAtmosphericFlightLifecycle("authority-released");
 
 	TangibleObject::virtualOnReleaseAuthority();
@@ -1127,6 +1128,9 @@ float ShipObject::alter(float const elapsedTime)
 			IGNORE_RETURN(m_weaponRefireTimers [i].updateNoReset(elapsedTime));
 		}
 
+		if (m_groundMissile.weapon >= 0)
+			updateGroundMissileWarmup();
+
 		m_timeSinceLastPowerPulse += elapsedTime;
 
 		if (m_timeSinceLastPowerPulse > ms_powerPulsePeriodSecs)
@@ -1443,6 +1447,30 @@ bool ShipObject::hasAmmoForAShot(int const weaponIndex) const
 
 void ShipObject::fireMissileAtGround(Client const &pilotClient)
 {
+	if (m_groundMissile.weapon < 0)
+		launchGroundMissile(pilotClient, false);
+}
+
+void ShipObject::updateGroundMissileWarmup()
+{
+	CreatureObject const * const pilot = getPilot();
+	if (!pilot || !pilot->getClient() || pilot->getNetworkId() != m_groundMissile.pilot ||
+		getPilotLookAtTarget() != m_groundMissile.target || !getObjVars().hasItem("atmosphericFlight.active") ||
+		!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled())
+	{
+		m_groundMissile.weapon = -1;
+		return;
+	}
+
+	if (Clock::durationMs<uint64_t>(m_groundMissile.started, Clock::timeMs()) >= 2500)
+	{
+		launchGroundMissile(*pilot->getClient(), true);
+		m_groundMissile.weapon = -1;
+	}
+}
+
+void ShipObject::launchGroundMissile(Client const &pilotClient, bool const warmedUp)
+{
 	if (ServerWorld::isSpaceScene() || !ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() ||
 		!isPlayerShip() || !isAuthoritative() || !isInWorld() || isUnloading() || getKill() ||
 		!getObjVars().hasItem("atmosphericFlight.active") || hasCondition(TangibleObject::C_docking) ||
@@ -1453,9 +1481,11 @@ void ShipObject::fireMissileAtGround(Client const &pilotClient)
 	if (!pilot || pilot != pilotClient.getCharacterObject())
 		return;
 
-	// This request contains neither a slot nor a transform. Use one ready pilot
-	// weapon and the authoritative ship transform with the existing bomb path.
-	for (int i = 0; i < ShipChassisSlotType::cms_numWeaponIndices; ++i)
+	// Recheck the original pilot, target and weapon on release. Only the final
+	// accepted position is passed on to the missile.
+	int const first = warmedUp ? m_groundMissile.weapon : 0;
+	int const end = warmedUp ? first + 1 : ShipChassisSlotType::cms_numWeaponIndices;
+	for (int i = first; i < end; ++i)
 	{
 		if (!isMissile(i) || isTurret(i) || !canFireShot(i))
 			continue;
@@ -1463,7 +1493,26 @@ void ShipObject::fireMissileAtGround(Client const &pilotClient)
 		uint32 const ammo = getWeaponAmmoType(static_cast<int>(ShipChassisSlotType::SCST_weapon_first) + i);
 		if (ammo == 12 || ammo == 13)
 		{
-			internalHandleFireShot(&pilotClient, i, getTransform_o2p(), 0, false, NetworkId::cms_invalid, ShipChassisSlotType::SCST_invalid, false, true);
+			uint32 const component = getComponentCrc(ShipChassisSlotType::SCST_weapon_first + i);
+			if (warmedUp && (component != m_groundMissile.component || ammo != m_groundMissile.ammo))
+				return;
+
+			Vector impact_w;
+			bool targeted = false;
+			if (!ProjectileManager::resolveGroundMissileImpact(*this, impact_w, targeted))
+				return;
+			if (targeted && !warmedUp)
+			{
+				m_groundMissile.pilot = pilot->getNetworkId();
+				m_groundMissile.target = getPilotLookAtTarget();
+				m_groundMissile.weapon = i;
+				m_groundMissile.component = component;
+				m_groundMissile.ammo = ammo;
+				m_groundMissile.started = Clock::timeMs();
+				return;
+			}
+			if (targeted == warmedUp)
+				internalHandleFireShot(&pilotClient, i, getTransform_o2p(), 0, false, NetworkId::cms_invalid, ShipChassisSlotType::SCST_invalid, false, &impact_w);
 			return;
 		}
 	}
@@ -1471,7 +1520,7 @@ void ShipObject::fireMissileAtGround(Client const &pilotClient)
 
 // ----------------------------------------------------------------------
 
-void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool const fromAutoTurret, bool const groundRequest)
+void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool const fromAutoTurret, Vector const * const groundImpact_w)
 {
 	if (!canFireShot(weaponIndex))
 		return;
@@ -1538,12 +1587,13 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 
 	//-- Reset the refire timer
 	VALIDATE_RANGE_INCLUSIVE_EXCLUSIVE(0, weaponIndex, ShipChassisSlotType::cms_numWeaponIndices);
-	m_weaponRefireTimers[weaponIndex].reset();
+	if (!groundImpact_w)
+		m_weaponRefireTimers[weaponIndex].reset();
 
 	if (isMissileWeapon)
 	{
 		bool const fired = isAtmosphericSpaceBomb
-			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p, groundRequest))
+			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p, groundImpact_w))
 			: MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent);
 		if (!fired)
 		{
@@ -1554,6 +1604,8 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 			}
 			return;
 		}
+		if (groundImpact_w)
+			m_weaponRefireTimers[weaponIndex].reset();
 	}
 	else if (isCountermeasureWeapon)
 	{
