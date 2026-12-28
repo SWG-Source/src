@@ -505,7 +505,7 @@ private:
 
 	float computeChassisComponentMassCurrent() const;
 
-	void internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool fromAutoTurret);
+	void internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool fromAutoTurret, bool groundRequest = false);
 
 	ShipComponentDataEngine const & getShipDataEngine() const;
 

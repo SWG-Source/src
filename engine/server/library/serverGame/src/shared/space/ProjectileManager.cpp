@@ -9,6 +9,7 @@
 #include "serverGame/FirstServerGame.h"
 #include "serverGame/ProjectileManager.h"
 
+#include "serverGame/Chat.h"
 #include "serverGame/ConnectionServerConnection.h"
 #include "serverGame/Client.h"
 #include "serverGame/ConfigServerGame.h"
@@ -673,11 +674,33 @@ namespace ProjectileManagerNamespace
 
 	//----------------------------------------------------------------------
 
+	ServerObject * presentGroundMissile(Vector const &impact_w, std::set<CreatureObject const *> const &eligibleGroundEnemies)
+	{
+		Transform markerTransform = Transform::identity;
+		markerTransform.setPosition_p(impact_w);
+		ServerObject * const marker = ServerWorld::createNewObject(
+			"object/tangible/space/content_infrastructure/ground_missile_marker.iff", markerTransform, nullptr, false);
+		if (!marker)
+			return nullptr;
+		marker->addToWorld();
+
+		StringId const warning("space/space_interaction", "incoming_missile");
+		for (CreatureObject const *recipient : eligibleGroundEnemies)
+		{
+			if (recipient && recipient->isPlayerControlled() && !ShipObject::getContainingShipObject(recipient))
+				Chat::sendSystemMessage(*recipient, warning, Unicode::emptyString);
+		}
+		return marker;
+	}
+
+	//----------------------------------------------------------------------
+
 	class AtmosphericSpaceBomb
 	{
 	public:
-		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact) :
+		AtmosphericSpaceBomb(ShipObject &owner, int const missileId, float const timeToImpact, ServerObject *marker) :
 			m_owner(&owner),
+			m_marker(marker),
 			m_missileId(missileId),
 			m_timeToImpact(timeToImpact)
 		{
@@ -686,12 +709,14 @@ namespace ProjectileManagerNamespace
 		bool update(float const elapsedTime)
 		{
 			ShipObject * const owner = m_owner.getPointer();
+			m_timeToImpact -= elapsedTime;
+			if (owner && m_timeToImpact > 0.0f)
+				return true;
+
+			if (m_marker.getPointer())
+				IGNORE_RETURN(m_marker.getPointer()->permanentlyDestroy(DeleteReasons::Consumed));
 			if (!owner)
 				return false;
-
-			m_timeToImpact -= elapsedTime;
-			if (m_timeToImpact > 0.0f)
-				return true;
 
 			UpdateMissileMessage const impactMessage(m_missileId, NetworkId::cms_invalid, 0, UpdateMissileMessage::UT_hit);
 			sendAtmosphericMissileMessage(*owner, impactMessage);
@@ -700,6 +725,7 @@ namespace ProjectileManagerNamespace
 
 	private:
 		Watcher<ShipObject> m_owner;
+		Watcher<ServerObject> m_marker;
 		int m_missileId;
 		float m_timeToImpact;
 	};
@@ -771,7 +797,7 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 
 //----------------------------------------------------------------------
 
-bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p)
+bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, ShipObject &owner, int const weaponIndex, int const missileType, Transform const &transform_p, bool const groundRequest)
 {
 	UNREF(pilotClient);
 	if (!ConfigServerGame::getAtmosphericFlightSpaceBombsEnabled() || ServerWorld::isSpaceScene() ||
@@ -794,6 +820,17 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 
 	float const distance = source_w.magnitudeBetween(impact_w);
 	float const timeToImpact = std::max(MissileManager::getInstance().getMinTimeByMissileType(missileType), distance / speed);
+	ServerObject *marker = nullptr;
+	if (groundRequest)
+	{
+		// SWG-562 leaves warning eligibility unsettled. Never infer recipients
+		// from the ship observer list or send the warning to bystanders.
+		std::set<CreatureObject const *> const eligibleGroundEnemies;
+		marker = presentGroundMissile(impact_w, eligibleGroundEnemies);
+		if (!marker)
+			return false;
+	}
+
 	int const missileId = s_nextAtmosphericSpaceBombId++;
 	if (s_nextAtmosphericSpaceBombId < 1000000000)
 		s_nextAtmosphericSpaceBombId = 1000000000;
@@ -801,7 +838,7 @@ bool ProjectileManager::createAtmosphericSpaceBomb(Client const &pilotClient, Sh
 	CreateMissileMessage const createMessage(missileId, owner.getNetworkId(), NetworkId::cms_invalid,
 		source_w, impact_w, static_cast<int>(ceil(timeToImpact)), missileType, weaponIndex, ShipChassisSlotType::SCST_invalid);
 	sendAtmosphericMissileMessage(owner, createMessage);
-	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact));
+	s_atmosphericSpaceBombs.push_back(AtmosphericSpaceBomb(owner, missileId, timeToImpact, marker));
 	return true;
 }
 

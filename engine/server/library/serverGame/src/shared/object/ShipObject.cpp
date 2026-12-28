@@ -1463,7 +1463,7 @@ void ShipObject::fireMissileAtGround(Client const &pilotClient)
 		uint32 const ammo = getWeaponAmmoType(static_cast<int>(ShipChassisSlotType::SCST_weapon_first) + i);
 		if (ammo == 12 || ammo == 13)
 		{
-			internalHandleFireShot(&pilotClient, i, getTransform_o2p(), 0, false, NetworkId::cms_invalid, ShipChassisSlotType::SCST_invalid, false);
+			internalHandleFireShot(&pilotClient, i, getTransform_o2p(), 0, false, NetworkId::cms_invalid, ShipChassisSlotType::SCST_invalid, false, true);
 			return;
 		}
 	}
@@ -1471,7 +1471,7 @@ void ShipObject::fireMissileAtGround(Client const &pilotClient)
 
 // ----------------------------------------------------------------------
 
-void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool const fromAutoTurret)
+void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const weaponIndex, Transform const & transform_p, uint32 const syncStampLong, bool clientShot, NetworkId const & targetId, ShipChassisSlotType::Type targetedComponent, bool const fromAutoTurret, bool const groundRequest)
 {
 	if (!canFireShot(weaponIndex))
 		return;
@@ -1543,7 +1543,7 @@ void ShipObject::internalHandleFireShot(Client const *gunnerClient, int const we
 	if (isMissileWeapon)
 	{
 		bool const fired = isAtmosphericSpaceBomb
-			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p))
+			? (gunnerClient && ProjectileManager::createAtmosphericSpaceBomb(*gunnerClient, *this, weaponIndex, static_cast<int>(ammoType), serverTransform_p, groundRequest))
 			: MissileManager::getInstance().requestFireMissile(gunnerCreature ? gunnerCreature->getNetworkId() : NetworkId::cms_invalid, getNetworkId(), missileTargetId, weaponIndex, static_cast<int>(ammoType), targetedComponent);
 		if (!fired)
 		{
