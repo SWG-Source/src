@@ -7185,6 +7185,23 @@ void PlayerObject::ctsUseOnlySetGcwInfo(int32 currentGcwPoints, int32 currentGcw
 
 // ----------------------------------------------------------------------
 
+namespace
+{
+	// Rank changes have three weekly cutoffs. The separate leaderboard keeps
+	// its Thursday period. Preserve explicit non-Thursday test schedules.
+	int32 nextGcwRankCutoff(int32 after)
+	{
+		int const day = ConfigServerGame::getGcwRecalcTimeDayOfWeek();
+		auto next = [after](int weekday)
+		{
+			return CalendarTime::getNextGMTTimeOcurrence(after, weekday, ConfigServerGame::getGcwRecalcTimeHour(),
+				ConfigServerGame::getGcwRecalcTimeMinute(), ConfigServerGame::getGcwRecalcTimeSecond());
+		};
+		time_t const cutoff = day == 4 ? std::min(next(2), std::min(next(4), next(6))) : next(day);
+		return cutoff > 0 && cutoff <= std::numeric_limits<int32>::max() ? static_cast<int32>(cutoff) : 0;
+	}
+}
+
 void PlayerObject::setNextGcwRatingCalcTime(bool const alwaysSendMessageToForRecalc)
 {
 	// should only be called on authoritative object
@@ -7199,12 +7216,17 @@ void PlayerObject::setNextGcwRatingCalcTime(bool const alwaysSendMessageToForRec
 	// rating will be recalculated at the next recalculation interval
 	if (needsGcwRatingRecalculated())
 	{
-		if (m_nextGcwRatingCalcTime.get() <= 0)
+		int32 const pending = m_nextGcwRatingCalcTime.get();
+		// On login move an old weekly deadline to the earlier cutoff, without
+		// skipping overdue work or rescheduling a manually delayed week.
+		if (pending <= 0 || (alwaysSendMessageToForRecalc && pending > now &&
+			pending == CalendarTime::getNextGMTTimeOcurrence(now, 4, ConfigServerGame::getGcwRecalcTimeHour(),
+				ConfigServerGame::getGcwRecalcTimeMinute(), ConfigServerGame::getGcwRecalcTimeSecond())))
 		{
-			uint32_t const nextCalcTime = CalendarTime::getNextGMTTimeOcurrence(static_cast<uint32_t>(now), ConfigServerGame::getGcwRecalcTimeDayOfWeek(), ConfigServerGame::getGcwRecalcTimeHour(), ConfigServerGame::getGcwRecalcTimeMinute(), ConfigServerGame::getGcwRecalcTimeSecond());
-			if (nextCalcTime > 0)
+			int32 const nextCalcTime = nextGcwRankCutoff(now);
+			if (nextCalcTime > 0 && (pending <= 0 || nextCalcTime < pending))
 			{
-				m_nextGcwRatingCalcTime = static_cast<int32>(nextCalcTime);
+				m_nextGcwRatingCalcTime = nextCalcTime;
 				needToSendMessageTo = true;
 			}
 		}
@@ -7310,7 +7332,7 @@ void PlayerObject::handleRecalculateGcwRating()
 				points = 0;
 
 				// check to see if we need to do another calculation for the next interval
-				nextCalcInterval = static_cast<int32>(CalendarTime::getNextGMTTimeOcurrence(static_cast<uint32_t>(nextCalcInterval)+1, ConfigServerGame::getGcwRecalcTimeDayOfWeek(), ConfigServerGame::getGcwRecalcTimeHour(), ConfigServerGame::getGcwRecalcTimeMinute(), ConfigServerGame::getGcwRecalcTimeSecond()));
+				nextCalcInterval = nextGcwRankCutoff(nextCalcInterval);
 				if (nextCalcInterval <= 0)
 					break;
 
