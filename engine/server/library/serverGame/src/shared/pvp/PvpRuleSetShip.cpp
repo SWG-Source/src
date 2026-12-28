@@ -42,6 +42,13 @@ namespace
 			actor.isAtmosphericPlayerShip() && target.isAtmosphericPlayerShip();
 	}
 
+	bool hasContract(CreatureObject const *a, CreatureObject const *b)
+	{
+		return a && b && a != b &&
+			((a->hasBounty(*b) && a->hasBountyMissionForTarget(b->getNetworkId())) ||
+			 (b->hasBounty(*a) && b->hasBountyMissionForTarget(a->getNetworkId())));
+	}
+
 	bool isBountyFight(ShipObject const &actor, ShipObject const &target)
 	{
 		if (!actor.isPlayerShip() || !target.isPlayerShip() ||
@@ -52,12 +59,23 @@ namespace
 		if (actor.getObjVars().hasItem("intInvincible") || target.getObjVars().hasItem("intInvincible"))
 			return false;
 
-		CreatureObject const * const a = getBountyOwner(actor);
-		CreatureObject const * const b = getBountyOwner(target);
-		return a && b && a != b &&
-			((a->hasBounty(*b) && a->hasBountyMissionForTarget(b->getNetworkId())) ||
-			 (b->hasBounty(*a) && b->hasBountyMissionForTarget(a->getNetworkId())));
+		return hasContract(getBountyOwner(actor), getBountyOwner(target));
 	}
+}
+
+// A validated launcher impact or manual gun hit can engage the two bounty
+// principals without making a ship attackable by ordinary ground weapons.
+bool PvpRuleSetShip::isMixedBountyAttack(TangibleObject const &actor, TangibleObject const &target)
+{
+	if (ServerWorld::isSpaceScene() || ConfigServerGame::getPvpDisableCombat() ||
+		!ConfigServerGame::getAtmosphericFlightPvpEnabled())
+		return false;
+
+	ShipObject const * const ship = actor.asShipObject() ? actor.asShipObject() : target.asShipObject();
+	CreatureObject const * const ground = actor.asShipObject() ? target.asCreatureObject() : actor.asCreatureObject();
+	return ship && ship->isAtmosphericPlayerShip() && ground && ground->isPlayerControlled() &&
+		!ShipObject::getContainingShipObject(ground) &&
+		!ship->getObjVars().hasItem("intInvincible") && hasContract(getBountyOwner(*ship), ground);
 }
 
 void PvpRuleSetShip::getAttackRepercussions(TangibleObject const &actor, TangibleObject const &target, std::vector<PvpEnemy> &actorRepercussions, std::vector<PvpEnemy> &targetRepercussions) const
@@ -66,10 +84,10 @@ void PvpRuleSetShip::getAttackRepercussions(TangibleObject const &actor, Tangibl
 	targetRepercussions.clear();
 	ShipObject const * const a = actor.asShipObject();
 	ShipObject const * const b = target.asShipObject();
-	if (a && b && isBountyFight(*a, *b))
+	if ((a && b) ? isBountyFight(*a, *b) : isMixedBountyAttack(actor, target))
 	{
-		actorRepercussions.push_back(PvpEnemy(b->getOwnerId(), PvpFactions::getBountyDuelFactionId(), -1));
-		targetRepercussions.push_back(PvpEnemy(a->getOwnerId(), PvpFactions::getBountyDuelFactionId(), -1));
+		actorRepercussions.push_back(PvpEnemy(b ? b->getOwnerId() : target.getNetworkId(), PvpFactions::getBountyDuelFactionId(), -1));
+		targetRepercussions.push_back(PvpEnemy(a ? a->getOwnerId() : actor.getNetworkId(), PvpFactions::getBountyDuelFactionId(), -1));
 	}
 }
 
@@ -78,8 +96,8 @@ void PvpRuleSetShip::applyRepercussions(TangibleObject &actor, TangibleObject &t
 	// Only actual attacks set the engagement flags. They belong to the two characters.
 	if (!actorRepercussions.empty() && actorRepercussions.front().enemyFaction == PvpFactions::getBountyDuelFactionId())
 	{
-		CreatureObject * const a = getBountyOwner(*actor.asShipObject());
-		CreatureObject * const b = getBountyOwner(*target.asShipObject());
+		CreatureObject * const a = actor.asShipObject() ? getBountyOwner(*actor.asShipObject()) : actor.asCreatureObject();
+		CreatureObject * const b = target.asShipObject() ? getBountyOwner(*target.asShipObject()) : target.asCreatureObject();
 		if (a && b)
 			PvpRuleSetBase::applyRepercussions(*a, *b, actorRepercussions, targetRepercussions);
 		return;

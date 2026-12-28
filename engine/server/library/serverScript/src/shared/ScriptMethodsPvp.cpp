@@ -20,6 +20,7 @@
 #include "serverGame/PlayerObject.h"
 #include "serverGame/Pvp.h"
 #include "serverGame/PvpFactions.h"
+#include "serverGame/PvpRuleSetShip.h"
 #include "serverGame/RegionPvp.h"
 #include "serverGame/ServerUniverse.h"
 #include "serverGame/ServerWorld.h"
@@ -329,7 +330,8 @@ void JNICALL ScriptMethodsPvpNamespace::pvpAttackPerformed(JNIEnv *env, jobject 
 	if (!actorObj || !targetObj)
 		return;
 
-	if (ConfigServerGame::getDebugPvp() && !Pvp::canAttack(*actorObj, *targetObj))
+	if (ConfigServerGame::getDebugPvp() && !Pvp::canAttack(*actorObj, *targetObj) &&
+		!PvpRuleSetShip::isMixedBountyAttack(*actorObj, *targetObj))
 		JavaLibrary::throwInternalScriptError("Tried to call pvpAttackPerformed when pvpCanAttack is false");
 	else
 		Pvp::attackPerformed(*actorObj, *targetObj);
