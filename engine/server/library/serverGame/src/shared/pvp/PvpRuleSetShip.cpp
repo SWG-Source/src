@@ -12,6 +12,7 @@
 #include "serverGame/AiShipAttackTargetList.h"
 #include "serverGame/ConfigServerGame.h"
 #include "serverGame/CreatureObject.h"
+#include "serverGame/GuildInterface.h"
 #include "serverGame/PvpFactions.h"
 #include "serverGame/PvpInternal.h"
 #include "serverGame/ServerWorld.h"
@@ -21,13 +22,14 @@
 #include "serverUtility/PvpEnemy.h"
 #include "sharedFoundation/DynamicVariableList.h"
 #include "sharedObject/NetworkIdManager.h"
+#include <ctime>
 #include <map>
 
 // ======================================================================
 
 namespace
 {
-	CreatureObject *getBountyOwner(ShipObject const &ship)
+	CreatureObject *getOwnerAboard(ShipObject const &ship)
 	{
 		// A POB pilot or gunner need not be the owner. Follow the owner's containment
 		// chain through chairs and interior cells, including an empty pilot station.
@@ -40,6 +42,69 @@ namespace
 	{
 		return ConfigServerGame::getAtmosphericFlightPvpEnabled() &&
 			actor.isAtmosphericPlayerShip() && target.isAtmosphericPlayerShip();
+	}
+
+	CreatureObject const *getGuildParticipant(ShipObject const &ship)
+	{
+		// An interior ship follows its owner anywhere aboard, even with an empty chair.
+		CreatureObject const * const player = ship.getPortalProperty() ? getOwnerAboard(ship) : ship.getPilot();
+		return player && player->isPlayerControlled() ? player : nullptr;
+	}
+
+	bool hasSpaceGuildState(CreatureObject const &player, char const *readyAt, int now)
+	{
+		// SWG-291 publishes id last. Missing or stale membership grants nothing.
+		int guild = 0, ready = 0;
+		return player.getObjVars().getItem("guild.space.id", guild) && guild > 0 && guild == player.getGuildId() &&
+			player.getObjVars().getItem(readyAt, ready) && ready <= now;
+	}
+
+	bool canFightGuildWar(CreatureObject const &player, int now)
+	{
+		int enabled = 0;
+		return hasSpaceGuildState(player, "guild.space.warReadyAt", now) &&
+			player.getObjVars().getItem("guild.space.warEnabled", enabled) && enabled == 1;
+	}
+
+	bool isSpaceGuildWarOpponent(CreatureObject const &a, CreatureObject const &b, int now)
+	{
+		return a.getGuildId() != b.getGuildId() && canFightGuildWar(a, now) && canFightGuildWar(b, now) &&
+			GuildInterface::hasDeclaredWarAgainst(a.getGuildId(), b.getGuildId()) &&
+			GuildInterface::hasDeclaredWarAgainst(b.getGuildId(), a.getGuildId());
+	}
+
+	bool isSpaceSquadOpponent(CreatureObject const &a, CreatureObject const &b, int now)
+	{
+		int first = 0, second = 0, firstPairs = 0, secondPairs = 0;
+		if (!hasSpaceGuildState(a, "guild.space.squadReadyAt", now) ||
+			!hasSpaceGuildState(b, "guild.space.squadReadyAt", now) ||
+			!a.getObjVars().getItem("guild.space.squads", first) || !b.getObjVars().getItem("guild.space.squads", second) ||
+			!a.getObjVars().getItem("guild.space.pairs", firstPairs) || !b.getObjVars().getItem("guild.space.pairs", secondPairs))
+			return false;
+
+		// Match atmospheric_flight.getGuildSquadMatchups. Both snapshots must enable the pair.
+		int const enabled = firstPairs & secondPairs;
+		int pair = 1; // AB, AC, AD, BC, BD, CD
+		for (int left = 1; left < 8; left <<= 1)
+			for (int right = left << 1; right <= 8; right <<= 1, pair <<= 1)
+				if ((enabled & pair) && (((first & left) && (second & right)) || ((first & right) && (second & left))))
+					return true;
+		return false;
+	}
+
+	bool isGuildFight(ShipObject const &actor, ShipObject const &target)
+	{
+		if ((!ServerWorld::isSpaceScene() && !isAtmosphericPvpPair(actor, target)) ||
+			actor.getObjVars().hasItem("intInvincible") || target.getObjVars().hasItem("intInvincible"))
+			return false;
+
+		CreatureObject const * const a = getGuildParticipant(actor);
+		CreatureObject const * const b = getGuildParticipant(target);
+		if (!a || !b || a == b || !a->getGuildId() || !b->getGuildId())
+			return false;
+
+		int const now = static_cast<int>(::time(nullptr));
+		return a->getGuildId() == b->getGuildId() ? isSpaceSquadOpponent(*a, *b, now) : isSpaceGuildWarOpponent(*a, *b, now);
 	}
 
 	bool hasContract(CreatureObject const *a, CreatureObject const *b)
@@ -59,7 +124,7 @@ namespace
 		if (actor.getObjVars().hasItem("intInvincible") || target.getObjVars().hasItem("intInvincible"))
 			return false;
 
-		return hasContract(getBountyOwner(actor), getBountyOwner(target));
+		return hasContract(getOwnerAboard(actor), getOwnerAboard(target));
 	}
 }
 
@@ -75,7 +140,7 @@ bool PvpRuleSetShip::isMixedBountyAttack(TangibleObject const &actor, TangibleOb
 	CreatureObject const * const ground = actor.asShipObject() ? target.asCreatureObject() : actor.asCreatureObject();
 	return ship && ship->isAtmosphericPlayerShip() && ground && ground->isPlayerControlled() &&
 		!ShipObject::getContainingShipObject(ground) &&
-		!ship->getObjVars().hasItem("intInvincible") && hasContract(getBountyOwner(*ship), ground);
+		!ship->getObjVars().hasItem("intInvincible") && hasContract(getOwnerAboard(*ship), ground);
 }
 
 void PvpRuleSetShip::getAttackRepercussions(TangibleObject const &actor, TangibleObject const &target, std::vector<PvpEnemy> &actorRepercussions, std::vector<PvpEnemy> &targetRepercussions) const
@@ -96,8 +161,8 @@ void PvpRuleSetShip::applyRepercussions(TangibleObject &actor, TangibleObject &t
 	// Only actual attacks set the engagement flags. They belong to the two characters.
 	if (!actorRepercussions.empty() && actorRepercussions.front().enemyFaction == PvpFactions::getBountyDuelFactionId())
 	{
-		CreatureObject * const a = actor.asShipObject() ? getBountyOwner(*actor.asShipObject()) : actor.asCreatureObject();
-		CreatureObject * const b = target.asShipObject() ? getBountyOwner(*target.asShipObject()) : target.asCreatureObject();
+		CreatureObject * const a = actor.asShipObject() ? getOwnerAboard(*actor.asShipObject()) : actor.asCreatureObject();
+		CreatureObject * const b = target.asShipObject() ? getOwnerAboard(*target.asShipObject()) : target.asCreatureObject();
 		if (a && b)
 			PvpRuleSetBase::applyRepercussions(*a, *b, actorRepercussions, targetRepercussions);
 		return;
@@ -132,6 +197,10 @@ bool PvpRuleSetShip::canAttack(TangibleObject const &actor, TangibleObject const
 		if (   PvpInternal::hasDuelEnemyFlag(*actorShip, targetShip->getNetworkId())
 		    && PvpInternal::hasDuelEnemyFlag(*targetShip, actorShip->getNetworkId()))
 			return true;
+
+		if (isGuildFight(*actorShip, *targetShip))
+			return true;
+
 		// battlefield zones and pvp with both declared fall through to npc rules, otherwise cannot attack
 		if (!ServerWorld::isSpaceBattlefieldZoneWithPvp() && (!PvpInternal::isDeclared(*actorShip) || !PvpInternal::isDeclared(*targetShip)))
 			return false;
