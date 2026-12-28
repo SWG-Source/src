@@ -16,6 +16,7 @@
 #include "serverGame/GameServer.h"
 #include "serverGame/GuildObject.h"
 #include "serverGame/GuildStringParser.h"
+#include "serverGame/PvpRuleSetShip.h"
 #include "serverGame/ServerUniverse.h"
 #include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
@@ -1158,6 +1159,16 @@ void GuildInterface::updateGuildWarKillTracking(CreatureObject const &killer, Cr
 			eligible(*attacking, killer) && eligible(*defending, victim) &&
 			hasDeclaredWarAgainst(killer.getGuildId(), victim.getGuildId()) &&
 			hasDeclaredWarAgainst(victim.getGuildId(), killer.getGuildId()))
+			recordGuildWarKill(killer, victim, now);
+		return;
+	}
+
+	// A mixed report must never fall through to the ground-only permission check.
+	if (attacking || defending)
+	{
+		int const now = static_cast<int>(::time(nullptr));
+		if (attacking ? PvpRuleSetShip::isMixedGuildWarKill(*attacking, killer, victim, now)
+		              : PvpRuleSetShip::isMixedGuildWarKill(*defending, victim, killer, now))
 			recordGuildWarKill(killer, victim, now);
 		return;
 	}

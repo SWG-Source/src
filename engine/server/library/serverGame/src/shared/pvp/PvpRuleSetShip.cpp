@@ -128,6 +128,15 @@ namespace
 	}
 }
 
+// The mixed kill callback runs before ship recovery. Only the actual participant
+// may earn or concede a guild war kill, irrespective of ground war permissions.
+bool PvpRuleSetShip::isMixedGuildWarKill(ShipObject const &ship, CreatureObject const &aboard, CreatureObject const &ground, int now)
+{
+	return ConfigServerGame::getAtmosphericFlightPvpEnabled() && !ConfigServerGame::getPvpDisableCombat() &&
+		ship.isAtmosphericPlayerShip() && getGuildParticipant(ship) == &aboard && ground.isPlayerControlled() &&
+		!ShipObject::getContainingShipObject(&ground) && isSpaceGuildWarOpponent(aboard, ground, now);
+}
+
 // A validated launcher impact or manual gun hit can engage the two bounty
 // principals without making a ship attackable by ordinary ground weapons.
 bool PvpRuleSetShip::isMixedBountyAttack(TangibleObject const &actor, TangibleObject const &target)

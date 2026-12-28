@@ -15,9 +15,13 @@
 
 // ======================================================================
 
+class CreatureObject;
+class ShipObject;
+
 class PvpRuleSetShip: public PvpRuleSetBase
 {
 public:
+	static bool isMixedGuildWarKill(ShipObject const &ship, CreatureObject const &aboard, CreatureObject const &ground, int now);
 	static bool isMixedBountyAttack(TangibleObject const &actor, TangibleObject const &target);
 
 	virtual void getAttackRepercussions(TangibleObject const &actor, TangibleObject const &target, std::vector<PvpEnemy> &actorRepercussions, std::vector<PvpEnemy> &targetRepercussions) const;
