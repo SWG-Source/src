@@ -559,6 +559,9 @@ void Client::addControlledObject(ServerObject &object) {
 // ----------------------------------------------------------------------
 
 void Client::clearControlledObjects() {
+    // Stop sending scene updates from the old server while control transfers.
+    m_isReady = false;
+
 	REPORT_LOG(true, ("Atmospheric handoff diag: stage=game-clear-controlled character=%s process=%u controlledObjects=%u primary=%s\n",
 		m_characterObjectId.getValueString().c_str(),
 		GameServer::getInstance().getProcessId(),
@@ -649,6 +652,13 @@ void Client::assumeControl(CreatureObject &newCharacter) {
     ControlAssumed const controlMessage(m_primaryControlledObject, ConfigServerGame::getGroundScene(), m_isSkipLoadScreen, newCharacter.getTransform_o2w().getPosition_p(), newCharacter.getObjectFrameK_w().theta(), newCharacter.getSharedTemplateName(), static_cast<int64>(ServerClock::getInstance().getGameTimeSeconds()));
 
     sendToConnectionServer(controlMessage);
+
+    // A seamless handoff keeps the existing scene. The client will not send
+    // another CmdSceneReady, so supply its stage and resume live updates here.
+    if (m_isSkipLoadScreen) {
+        IGNORE_RETURN(GameServer::getInstance().syncEndgameStage(this));
+        m_isReady = true;
+    }
 
     m_isSkipLoadScreen = false;
 }
