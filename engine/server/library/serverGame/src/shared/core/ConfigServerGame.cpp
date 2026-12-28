@@ -424,7 +424,7 @@ void ConfigServerGame::install(void)
 	KEY_BOOL    (enableCityCitizenshipFixup, true);
 
 	KEY_INT     (cityCitizenshipInactivePackupStartTimeEpoch, 1243839660); // June 1st 2009 12:01AM PDT
-	KEY_INT     (cityCitizenshipInactivePackupInactiveTimeSeconds, 90 * 24 * 60 * 60); // 90 days
+	KEY_INT     (cityCitizenshipInactivePackupInactiveTimeSeconds, 180 * 24 * 60 * 60); // 180 days
 
 	KEY_STRING  (retroactivePlayerCityCreationTimeFilename, "");
 
