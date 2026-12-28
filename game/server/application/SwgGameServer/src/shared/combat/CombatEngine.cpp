@@ -19,6 +19,7 @@
 #include "serverGame/CreatureObject.h"
 #include "serverGame/ServerObject.h"
 #include "serverGame/ServerWorld.h"
+#include "serverGame/ShipObject.h"
 #include "serverGame/TangibleObject.h"
 #include "serverGame/WeaponObject.h"
 #include "serverScript/GameScriptObject.h"
@@ -356,6 +357,12 @@ bool CombatEngine::onSuccessfulAttack(const TangibleObject & attacker,
 		damageData.hitLocationIndex = static_cast<uint16>(hitLocation);
 		damageData.damage.insert(damageData.damage.end(), damageList.begin(), damageList.end());
 		damageData.wounded = isWounded;
+
+		// A ship gun can hit beyond the ground hate list's range. Ensure this
+		// player gets an alter even when startCombat cannot add the gunner.
+		ShipObject const * const ship = attacker.asShipObject();
+		if (ship && ship->isAtmosphericPlayerShip() && creatureDefender && defender.isPlayerControlled())
+			defender.scheduleForAlter();
 	}
 	else
 	{
@@ -658,6 +665,25 @@ void CombatEngine::computeObjectDamage(
 	attribMod.flags = AttribMod::AMF_directDamage;
 }	// CombatEngine::computeObjectDamage
 
+// OnShipWasHit validates the manual gun, range, battlefield and PvP relationship
+// before queuing this weaponless hit with the active ship as its damage source.
+static bool isAtmosphericPlayerHit(TangibleObject const &defender, CombatEngineData::DamageData const &hit)
+{
+	if (hit.weaponId != NetworkId::cms_invalid || !defender.isPlayerControlled() ||
+		ServerWorld::isSpaceScene() || ConfigServerGame::getPvpDisableCombat() || !ConfigServerGame::getAtmosphericFlightPvpEnabled())
+		return false;
+
+	CreatureObject const * const player = defender.asCreatureObject();
+	if (!player || player->isDead() || player->isIncapacitated() || player->isInvulnerable() ||
+		ShipObject::getContainingShipObject(player))
+		return false;
+
+	Object const * const source = hit.attackerId.getObject();
+	ServerObject const * const server = source ? source->asServerObject() : nullptr;
+	ShipObject const * const ship = server ? server->asShipObject() : nullptr;
+	return ship && ship->isAtmosphericPlayerShip();
+}
+
 /**
  * Applies combat damage done during execute() to an object. Should be called as 
  * part of the object's alter function.
@@ -682,12 +708,12 @@ void CombatEngine::alter(TangibleObject & object)
 		// update the object
 		// to guard against the list changing while we are iterating over it,
 		// we will iterate using index rather than iterator
-		for (std::vector<CombatEngineData::DamageData>::size_type i = 0; object.isInCombat() && i < damageData.size(); ++i)
+		bool const startedInCombat = object.isInCombat();
+		for (std::vector<CombatEngineData::DamageData>::size_type i = 0; i < damageData.size(); ++i)
 		{
-			// since armor == hp now, we need to double check that the object
-			// is in combat, since a non-creature could be removed by just
-			// damaging their armor
-			if (object.isInCombat())
+			// Recheck combat on every entry. Never authorize an ordinary hit
+			// because another entry in the queue came from a ship.
+			if ((startedInCombat && object.isInCombat()) || isAtmosphericPlayerHit(object, damageData[i]))
 			{
 				// update the object's hit points or attributes for the damage
 				object.applyDamage(damageData[i]);
