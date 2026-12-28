@@ -899,6 +899,11 @@ bool GameServer::syncEndgameStage(Client const * entering)
 	}
 
 	bool const wasActive = m_endgameStage != 0;
+	// On an immediate replay, onEventStarted would skip the previous guests'
+	// occupied IDs. Leave the edge pending until the next update can start them.
+	if (tatooine && !wasActive && stage && ServerBuildoutManager::hasUnloadingEventObjects("endgame"))
+		stage = 0;
+
 	if (tatooine && wasActive != (stage != 0))
 	{
 		TerrainObject * const object = TerrainObject::getInstance();

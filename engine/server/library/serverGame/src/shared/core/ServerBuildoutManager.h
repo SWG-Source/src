@@ -24,6 +24,7 @@ public:
 	static void clientSaveArea(Client &client, std::string const &areaName, float x1, float z1, float x2, float z2);
 	static void destroyPersistedDuplicates();
 	static void editBuildoutArea(std::string const &areaName);
+	static bool hasUnloadingEventObjects(std::string const & eventName);
 	static void onEventStarted(std::string const & eventName);
 	static void onEventStopped(std::string const & eventName);
 };

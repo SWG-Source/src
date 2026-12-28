@@ -1207,6 +1207,25 @@ ServerBuildoutManagerNamespace::BuildoutRow &ServerBuildoutManagerNamespace::Bui
 
 // ----------------------------------------------------------------------
 
+bool ServerBuildoutManager::hasUnloadingEventObjects(std::string const & eventName)
+{
+	ServerEventMap::const_iterator const event = s_eventObjects.find(eventName);
+	if (event == s_eventObjects.end())
+		return false;
+
+	// unload() clears loadedObject before the scheduler releases its network ID.
+	for (ServerEventAreaInfo const & entry : event->second)
+	{
+		NetworkId const id(static_cast<NetworkId::NetworkIdType>(entry.buildOut->m_id));
+		Object const * const object = NetworkIdManager::getObjectById(id);
+		if (object && object->getKill())
+			return true;
+	}
+	return false;
+}
+
+// ----------------------------------------------------------------------
+
 void ServerBuildoutManager::onEventStarted(std::string const & eventName)
 {
 	if (s_eventObjects.empty())
