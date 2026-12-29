@@ -108,7 +108,7 @@ void ClientConnection::onReceive(const Archive::ByteStream &message) {
                 }
                 else
                 {
-                    LOG("CustomerService", ("Login:LoginServer dropping client (stationId=[%u], ip=[%s], id=[%s], key=[%s], version=[%s]) because of network version mismatch (required version=[%s])", m_stationId, getRemoteAddress().c_str(), id.getId().c_str(), id.getKey().c_str(), id.getVersion().c_str(), GameNetworkMessage::NetworkVersionId.c_str()));
+                    LOG("CustomerService", ("Login:LoginServer dropping client (stationId=[%u], ip=[%s], id=[%s], version=[%s]) because of network version mismatch (required version=[%s])", m_stationId, getRemoteAddress().c_str(), id.getId().c_str(), id.getVersion().c_str(), GameNetworkMessage::NetworkVersionId.c_str()));
                     // disconnect is handled on the client side, as soon as it recieves this message
 #if _DEBUG
                     LoginIncorrectClientId incorrectId(GameNetworkMessage::NetworkVersionId, ApplicationVersion::getInternalVersion());
@@ -257,7 +257,8 @@ void ClientConnection::validateClient(const std::string & id, const std::string 
     if (!AccountTimeApi::shouldResolve(!authURL.empty()))
         complete(true, {});
     else if (AdminAccountManager::getAdminLevel(lcaseId) > 0 ||
-             !AccountTimeApi::resolve(this, suid, lcaseId, complete))
+             !AccountTimeApi::resolve(this, suid, lcaseId, complete,
+                 trimmedKey.compare(0, 3, "SWG") == 0 ? trimmedKey : std::string()))
         complete(false, {});
 }
 

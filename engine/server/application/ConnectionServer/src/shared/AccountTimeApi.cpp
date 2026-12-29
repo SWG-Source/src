@@ -75,7 +75,7 @@ namespace
 
     bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback,
                 std::string const &path = "/time", AccountTimeApi::Admission *admission = nullptr,
-                std::string const &token = {}, std::string const &character = {})
+                std::string const &token = {}, std::string const &character = {}, std::string const &gameCode = {})
     {
         if (!AccountTimeApi::enabled()) return false;
         auto const *base = settings.configured ? settings.endpoint.c_str() : std::getenv("SWG_ACCOUNT_TIME_URL");
@@ -96,6 +96,7 @@ namespace
             !request->add("Accept: text/plain")) return false;
         if (owner && token.empty() && (login.empty() || login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
             !request->add("X-SWG-Login: " + login))) return false;
+        if (!gameCode.empty() && !request->add("X-SWG-Game-Code: " + gameCode)) return false;
         if (!token.empty() && !request->add("X-SWG-Session: " + token)) return false;
         if (!character.empty() && !request->add("X-SWG-Character: " + character)) return false;
         request->noContent = path != "/time" && path != "/admit";
@@ -184,14 +185,18 @@ bool AccountTimeApi::lookup(void const *owner, unsigned int station, std::string
     return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback));
 }
 
-bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::string const &login, Callback callback)
+bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::string const &login, Callback callback,
+                             std::string const &gameCode)
 {
+    // Never forward a regular password to the account service.
+    if (!gameCode.empty() && (gameCode.size() != 16 || gameCode.compare(0, 3, "SWG") != 0 ||
+        gameCode.find_first_not_of("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 3) != std::string::npos)) return false;
     if (!settings.configured)
     {
         auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
         if (!mode || std::string(mode) != "passthrough") return false;
     }
-    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), "/resolve");
+    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), "/resolve", nullptr, {}, {}, gameCode);
 }
 
 bool AccountTimeApi::admit(void const *owner, unsigned int station, std::string const &login,

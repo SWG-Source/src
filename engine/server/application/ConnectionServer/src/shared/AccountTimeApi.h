@@ -18,7 +18,8 @@ namespace AccountTimeApi
     bool pending(void const *owner);
     void cancel(void const *owner);
     bool lookup(void const *owner, unsigned int station, std::string const &login, Callback callback);
-    bool resolve(void const *owner, unsigned int station, std::string const &login, Callback callback);
+    bool resolve(void const *owner, unsigned int station, std::string const &login, Callback callback,
+                 std::string const &gameCode = {});
     struct Admission
     {
         std::string token;
