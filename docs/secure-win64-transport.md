@@ -82,7 +82,7 @@ Plan a signed, versioned update manifest per operator and channel with separatel
 
 ## Prototype and release gates
 
-Start with an isolated Windows x64 ↔ Linux x64 driver harness and ephemeral test identities. No live game changes. Compare the same SWG fixtures through the default and secure drivers before wiring browser login.
+The [isolated Windows x64 ↔ Linux x64 harness](../tests/transport/README.md) now exercises both UDP libraries with temporary certificates. No live game changes. Compare the same SWG fixtures through the default and secure drivers before wiring browser login.
 
 | Test | Required result |
 | --- | --- |
