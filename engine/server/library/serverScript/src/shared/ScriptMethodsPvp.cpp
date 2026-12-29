@@ -28,6 +28,7 @@
 #include "serverScript/ScriptParameters.h"
 #include "sharedFoundation/CalendarTime.h"
 #include "sharedFoundation/FormattedString.h"
+#include "sharedGame/LfgCharacterData.h"
 
 using namespace JNIWrappersNamespace;
 
@@ -1711,6 +1712,23 @@ void JNICALL ScriptMethodsPvpNamespace::ctsUseOnlySetGcwInfo(JNIEnv *env, jobjec
 
 // ----------------------------------------------------------------------
 
+namespace
+{
+	bool canContributeGcwScore(std::string const & source, CreatureObject const * creature)
+	{
+		if (source != "groundPvpKill")
+			return true;
+
+		if (!creature || !PlayerCreatureController::getPlayerObject(creature))
+			return false;
+
+		// Use the same live eligibility check as PlayerObject's factional presence tick.
+		LfgCharacterData data;
+		creature->getLfgCharacterData(data);
+		return !data.locationFactionalPresenceGcwRegion.empty();
+	}
+}
+
 void JNICALL ScriptMethodsPvpNamespace::adjustGcwImperialScore(JNIEnv *env, jobject self, jstring source, jlong sourceOid, jstring gcwCategory, jint adjustment)
 {
 	JavaStringParam localSource(source);
@@ -1724,7 +1742,8 @@ void JNICALL ScriptMethodsPvpNamespace::adjustGcwImperialScore(JNIEnv *env, jobj
 	CreatureObject * creature = 0;
 	JavaLibrary::getObject(sourceOid, creature);
 
-	ServerUniverse::getInstance().adjustGcwImperialScore(sourceString, creature, gcwCategoryString, adjustment);
+	if (canContributeGcwScore(sourceString, creature))
+		ServerUniverse::getInstance().adjustGcwImperialScore(sourceString, creature, gcwCategoryString, adjustment);
 }
 
 // ----------------------------------------------------------------------
@@ -1742,7 +1761,8 @@ void JNICALL ScriptMethodsPvpNamespace::adjustGcwRebelScore(JNIEnv *env, jobject
 	CreatureObject * creature = 0;
 	JavaLibrary::getObject(sourceOid, creature);
 
-	ServerUniverse::getInstance().adjustGcwRebelScore(sourceString, creature, gcwCategoryString, adjustment);
+	if (canContributeGcwScore(sourceString, creature))
+		ServerUniverse::getInstance().adjustGcwRebelScore(sourceString, creature, gcwCategoryString, adjustment);
 }
 
 // ----------------------------------------------------------------------
