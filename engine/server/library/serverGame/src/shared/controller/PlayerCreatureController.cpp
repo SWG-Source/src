@@ -21,6 +21,7 @@
 #include "serverGame/GameServer.h"
 #include "serverGame/MessageToQueue.h"
 #include "serverGame/MissionObject.h"
+#include "serverGame/PvpFactions.h"
 #include "serverGame/NameManager.h"
 #include "serverGame/PlanetObject.h"
 #include "serverGame/PlayerObject.h"
@@ -103,6 +104,19 @@
 
 namespace PlayerCreatureControllerNamespace
 {
+	bool isEngagedWithMark(CreatureObject const &hunter, MissionObject const &mission)
+	{
+		NetworkId mark;
+		if (mission.getMissionTypeString() != "bounty" || !mission.getObjVars().getItem("objTarget", mark))
+			return false;
+
+		TangibleObject::PvpEnemies const &enemies = hunter.getPvpEnemies();
+		for (TangibleObject::PvpEnemies::const_iterator i = enemies.begin(); i != enemies.end(); ++i)
+			if ((*i).enemyId == mark && (*i).enemyFaction == PvpFactions::getBountyDuelFactionId())
+				return true;
+		return false;
+	}
+
 	std::string const minigameResultTargetName("table");
 	std::string const minigameResultDictionaryName("result");
 
@@ -1011,7 +1025,7 @@ void PlayerCreatureController::handleMessage (const int message, const float val
 		{
 			MessageQueueNetworkId const * const msg = safe_cast<MessageQueueNetworkId const *>(data);
 			MissionObject * const missionObject = dynamic_cast<MissionObject *>(NetworkIdManager::getObjectById(msg->getNetworkId()));
-			if (missionObject)
+			if (missionObject && (missionObject->getMissionTypeString() != "bounty" || (missionObject->getMissionHolderId() == owner->getNetworkId() && !isEngagedWithMark(*owner, *missionObject))))
 			{
 				MessageQueueNetworkId * const rsp = new MessageQueueNetworkId(msg->getNetworkId());
 				missionObject->abortMission();
