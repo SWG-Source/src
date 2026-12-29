@@ -12,7 +12,6 @@
 #include "DatabaseConnection.h"
 #include "ConfigLoginServer.h"
 #include "serverUtility/AdminAccountManager.h"
-#include <cstdlib>
 #include "SessionApiClient.h"
 #include "sharedLog/Log.h"
 #include "sharedNetworkMessages/ClientLoginMessages.h"
@@ -255,10 +254,9 @@ void ClientConnection::validateClient(const std::string & id, const std::string 
     };
 
     // Explicit opt-in only. Keep external authentication and legacy-only installations independent.
-    auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
-    if (!authURL.empty() || !mode || std::string(mode) == "off")
+    if (!AccountTimeApi::shouldResolve(!authURL.empty()))
         complete(true, {});
-    else if (std::string(mode) != "passthrough" || AdminAccountManager::getAdminLevel(lcaseId) > 0 ||
+    else if (AdminAccountManager::getAdminLevel(lcaseId) > 0 ||
              !AccountTimeApi::resolve(this, suid, lcaseId, complete))
         complete(false, {});
 }

@@ -2,11 +2,19 @@
 #include "../../engine/server/application/ConnectionServer/src/shared/AccountTimeApi.h"
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 2)
+    {
+        auto const *key = std::getenv("SWG_ACCOUNT_GAME_KEY");
+        assert(key && AccountTimeApi::configure("true", argv[1], "kuat", key, false));
+    }
+    else
+        assert(argc == 1);
     using namespace AccountTimeApi;
     int owner[4]{};
     int finished = 0;

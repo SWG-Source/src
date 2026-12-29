@@ -10,6 +10,17 @@
 
 namespace
 {
+    struct Settings
+    {
+        bool configured = false;
+        bool active = false;
+        std::string endpoint;
+        std::string galaxy;
+        std::string key;
+    };
+
+    Settings settings;
+
     struct Request
     {
         CURL *easy = curl_easy_init();
@@ -63,9 +74,10 @@ namespace
 
     bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback, bool resolve = false)
     {
-        auto const *base = std::getenv("SWG_ACCOUNT_TIME_URL");
-        auto const *key = std::getenv("SWG_ACCOUNT_GAME_KEY");
-        auto const *galaxy = std::getenv("SWG_ACCOUNT_GALAXY");
+        if (!AccountTimeApi::enabled()) return false;
+        auto const *base = settings.configured ? settings.endpoint.c_str() : std::getenv("SWG_ACCOUNT_TIME_URL");
+        auto const *key = settings.configured ? settings.key.c_str() : std::getenv("SWG_ACCOUNT_GAME_KEY");
+        auto const *galaxy = settings.configured ? settings.galaxy.c_str() : std::getenv("SWG_ACCOUNT_GALAXY");
         if (!base || !key || !galaxy || !*galaxy || std::string(key).size() < 32 ||
             std::string(key).find_first_of("\r\n") != std::string::npos ||
             std::string(galaxy).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
@@ -100,9 +112,44 @@ namespace
     }
 }
 
+bool AccountTimeApi::configure(std::string const &enabledValue, std::string endpoint,
+                               std::string const &galaxy, std::string const &key, bool validateStationKey)
+{
+    if (enabledValue == "false" || enabledValue == "0")
+    {
+        settings = {true, false, {}, {}, {}};
+        return true;
+    }
+    if ((enabledValue != "true" && enabledValue != "1") || validateStationKey ||
+        galaxy.empty() || galaxy.size() > 64 ||
+        galaxy.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos ||
+        key.size() < 32 || key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/=") != std::string::npos)
+        return false;
+
+    if (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
+    auto const prefix = endpoint.compare(0, 8, "https://") == 0 ? 8u :
+                        endpoint.compare(0, 7, "http://") == 0 ? 7u : 0u;
+    if (!prefix || endpoint.size() <= prefix || endpoint.find_first_of("/?#@\\ \t\r\n", prefix) != std::string::npos)
+        return false;
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
+    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, endpoint.c_str(), 0) != CURLUE_OK)
+        return false;
+
+    settings = {true, true, std::move(endpoint), galaxy, key};
+    return true;
+}
+
 bool AccountTimeApi::enabled()
 {
-    return std::getenv("SWG_ACCOUNT_TIME_URL") != nullptr;
+    return settings.configured ? settings.active : std::getenv("SWG_ACCOUNT_TIME_URL") != nullptr;
+}
+
+bool AccountTimeApi::shouldResolve(bool externalAuth)
+{
+    if (externalAuth) return false;
+    if (settings.configured) return settings.active;
+    auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
+    return mode && std::string(mode) != "off";
 }
 
 bool AccountTimeApi::pending(void const *owner)
@@ -133,6 +180,11 @@ bool AccountTimeApi::lookup(void const *owner, unsigned int station, std::string
 
 bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::string const &login, Callback callback)
 {
+    if (!settings.configured)
+    {
+        auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
+        if (!mode || std::string(mode) != "passthrough") return false;
+    }
     return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), true);
 }
 

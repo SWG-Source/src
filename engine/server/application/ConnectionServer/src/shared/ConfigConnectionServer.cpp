@@ -9,6 +9,7 @@
 #include "SessionApiClient.h"
 #include "serverUtility/ConfigServerUtility.h"
 #include "sharedFoundation/ConfigFile.h"
+#include "AccountServiceConfig.h"
 #include "sharedGame/PlatformFeatureBits.h"
 #include "sharedNetwork/SetupSharedNetwork.h"
 
@@ -91,6 +92,8 @@ void ConfigConnectionServer::install(void)
 	KEY_INT     (defaultSubscriptionFeatures, 0xFFFFFFFF);
 
 	KEY_BOOL     (validateStationKey, false);
+	bool const accountServiceValid = AccountTimeApi::installConfig(data->validateStationKey);
+	FATAL(!accountServiceValid, ("Invalid [AccountService]: check enabled, endpoint, galaxy, apiKey and validateStationKey"));
 	KEY_STRING   (sessionServers, "");
 	KEY_INT      (sessionType, SESSION_TYPE_STARWARS);
 	KEY_BOOL     (disableSessionLogout, false);

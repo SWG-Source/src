@@ -9,6 +9,7 @@
 #include "serverUtility/ConfigServerUtility.h"
 #include "Session/LoginAPI/Client.h"
 #include "sharedFoundation/ConfigFile.h"
+#include "../../../ConnectionServer/src/shared/AccountServiceConfig.h"
 #include "sharedNetwork/SetupSharedNetwork.h"
 #include "ConfigLoginServer.h"
 
@@ -119,6 +120,8 @@ void ConfigLoginServer::install(void)
 	KEY_BOOL(useExternalAuth, false);
 	KEY_STRING(externalAuthURL, "");
 	KEY_STRING(externalAuthSecretKey, "");
+	bool const accountServiceValid = AccountTimeApi::installConfig(data->validateStationKey);
+	FATAL(!accountServiceValid, ("Invalid [AccountService]: check enabled, endpoint, galaxy, apiKey and validateStationKey"));
 	KEY_BOOL(useOldSuidGenerator, false);
 	// Optional: asserts the station id scheme recorded in the login
 	// database (gcc32 or gcc64). It never selects the scheme.
