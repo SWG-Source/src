@@ -318,6 +318,29 @@ namespace GameServerNamespace
 
 	void loadRetroactivePlayerCityCreationTime();
 
+	// Mirror holiday.isLifeDayActive(). The event and the configured replay
+	// must both be valid, including while the controller reconciles startup.
+	bool isLifeDaySnowActive()
+	{
+		std::string const & events = ServerUniverse::getCurrentEvents();
+		if (events.find("lifeday") == std::string::npos || ("," + events + ",").find(",lifeday,") == std::string::npos)
+			return false;
+
+		char const * const enabled = ConfigFile::getKeyString("GameServer", "lifeday", nullptr);
+		if (!enabled || (strcmp(enabled, "true") != 0 && strcmp(enabled, "1") != 0))
+			return false;
+
+		char const * const selection = ConfigFile::getKeyString("GameServer", "lifedayYear", nullptr);
+		if (!selection)
+			return true; // The controller defaults to 2011.
+		std::string const year(selection);
+		std::string::size_type const first = year.find_first_not_of(" \t\r\n\f\v");
+		if (first == std::string::npos)
+			return false;
+		std::string const value = year.substr(first, year.find_last_not_of(" \t\r\n\f\v") - first + 1);
+		return _stricmp(value.c_str(), "all") == 0 || value == "2008" || value == "2009" || value == "2010" || value == "2011";
+	}
+
 	bool getConfigSetting(const char *section, const char *key, int & value)
 	{
 		const ConfigFile::Section * sec = ConfigFile::getSection(section);
@@ -376,6 +399,7 @@ m_pendingDatabaseProcessConnection    (0),
 m_taskManagerConnection               (),
 m_clients                             (new ClientMap),
 m_endgameStage                        (0),
+m_lifeDaySnowActive                   (false),
 m_clientService                       (),
 m_clusterName                         (),
 m_clusterId                           (0),
@@ -869,6 +893,33 @@ void GameServer::loadTerrain ()
 	// A terrain reload replaces the appearance, not the party or its guests.
 	if (m_endgameStage && proceduralTerrainAppearance && ServerWorld::getSceneId() == "tatooine" && syncEndgameStage())
 		proceduralTerrainAppearance->setJabbaPartyActive(true);
+}
+
+// ----------------------------------------------------------------------
+
+// A client entering during an event needs the current value even if no
+// edge occurred this frame. Send later changes only to ready clients.
+void GameServer::syncLifeDaySnow(Client const * entering)
+{
+	if (!entering && m_clients->empty())
+		return;
+	std::string const & scene = ServerWorld::getSceneId();
+	if (scene != "tatooine" && scene != "talus" && scene != "corellia")
+		return;
+
+	bool const active = isLifeDaySnowActive();
+	bool const changed = m_lifeDaySnowActive != active;
+	if (!changed && !entering)
+		return;
+
+	m_lifeDaySnowActive = active;
+	GenericValueTypeMessage<std::pair<std::string, int> > const message("LifeDaySnow", std::make_pair(scene, active ? 1 : 0));
+	if (entering)
+		entering->send(message, true);
+	if (changed)
+		for (ClientMap::const_iterator i = m_clients->begin(); i != m_clients->end(); ++i)
+			if (i->second != entering && i->second->getIsReady())
+				i->second->send(message, true);
 }
 
 // ----------------------------------------------------------------------
@@ -4250,6 +4301,7 @@ void GameServer::run(void)
 			PROFILER_AUTO_BLOCK_DEFINE("ServerWorld::update");
 			// The planet stage can change without an event-list callback.
 			IGNORE_RETURN(getInstance().syncEndgameStage());
+			getInstance().syncLifeDaySnow();
 			ServerWorld::update(Clock::frameTime());
 		}
 

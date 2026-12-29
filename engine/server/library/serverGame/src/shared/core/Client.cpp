@@ -657,6 +657,7 @@ void Client::assumeControl(CreatureObject &newCharacter) {
     // another CmdSceneReady, so supply its stage and resume live updates here.
     if (m_isSkipLoadScreen) {
         IGNORE_RETURN(GameServer::getInstance().syncEndgameStage(this));
+        GameServer::getInstance().syncLifeDaySnow(this);
         m_isReady = true;
     }
 
@@ -766,6 +767,7 @@ void Client::receiveClientMessage(const GameNetworkMessage &message) {
 
             case constcrc("CmdSceneReady") : {
                 IGNORE_RETURN(GameServer::getInstance().syncEndgameStage(this));
+                GameServer::getInstance().syncLifeDaySnow(this);
                 m_isReady = true;
                 primaryControlledObject->onClientReady(this);
                 break;

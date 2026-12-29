@@ -116,6 +116,7 @@ public:
 	void                         setCommandLine(const std::string &);
 	
 	void                         loadTerrain ();
+	void                         syncLifeDaySnow(Client const * entering = nullptr);
 	bool                         syncEndgameStage(Client const * entering = nullptr);
 
 	std::vector<uint32> const &getAllGameServerPids() const;
@@ -204,6 +205,7 @@ private:
 	TaskManagerConnection *         m_taskManagerConnection;    
 	ClientMap *                     m_clients;
 	int                             m_endgameStage;
+	bool                            m_lifeDaySnowActive;
 	Service *                       m_clientService;
 	std::string                     m_clusterName;
 	uint8                           m_clusterId;
