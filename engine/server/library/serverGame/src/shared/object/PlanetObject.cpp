@@ -2389,8 +2389,17 @@ void PlanetObject::adjustGcwImperialScore(std::string const & source, CreatureOb
 
 				// grant GCW Region Defender bonus
 				float bonus = 0.0f;
+				int64 const contribution = adjustment;
 				if (gcwCategoryData->gcwRegionDefender && PvpData::isImperialFactionId(sourceObject->getPvpFaction()) && (adjustment > 0) && (playerObject->getCurrentGcwRegion() == gcwCategory) && Pvp::getGcwDefenderRegionBonus(*sourceObject, *playerObject, bonus) && (bonus > 0.0f))
 					adjustment += static_cast<int64>(std::max(static_cast<double>(1), static_cast<double>(bonus) * static_cast<double>(adjustment) / 100));
+
+				// Calculate both bonuses on the original contribution, including Factional Presence.
+				if (contribution > 0 && PvpData::isImperialFactionId(sourceObject->getPvpFaction()))
+				{
+					int const percent = Pvp::getGcwFactionBaseBonusPercent(*sourceObject);
+					if (percent > 0)
+						adjustment += std::max<int64>(1, contribution * percent / 100);
+				}
 			}
 
 			LOG("CustomerService", ("GcwScore: imperial %s %d (from %s - %s)", gcwCategory.c_str(), static_cast<int>(adjustment), source.c_str(), sourceObject->getNetworkId().getValueString().c_str()));
@@ -2434,8 +2443,17 @@ void PlanetObject::adjustGcwRebelScore(std::string const & source, CreatureObjec
 
 				// grant GCW Region Defender bonus
 				float bonus = 0.0f;
+				int64 const contribution = adjustment;
 				if (gcwCategoryData->gcwRegionDefender && PvpData::isRebelFactionId(sourceObject->getPvpFaction()) && (adjustment > 0) && (playerObject->getCurrentGcwRegion() == gcwCategory) && Pvp::getGcwDefenderRegionBonus(*sourceObject, *playerObject, bonus) && (bonus > 0.0f))
 					adjustment += static_cast<int64>(std::max(static_cast<double>(1), static_cast<double>(bonus) * static_cast<double>(adjustment) / 100));
+
+				// Calculate both bonuses on the original contribution, including Factional Presence.
+				if (contribution > 0 && PvpData::isRebelFactionId(sourceObject->getPvpFaction()))
+				{
+					int const percent = Pvp::getGcwFactionBaseBonusPercent(*sourceObject);
+					if (percent > 0)
+						adjustment += std::max<int64>(1, contribution * percent / 100);
+				}
 			}
 
 			LOG("CustomerService", ("GcwScore: rebel %s %d (from %s - %s)", gcwCategory.c_str(), static_cast<int>(adjustment), source.c_str(), sourceObject->getNetworkId().getValueString().c_str()));

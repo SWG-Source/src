@@ -946,6 +946,58 @@ float Pvp::getGcwDefenderRegionRebelBonus(std::string const & scoreCategory)
 
 // ----------------------------------------------------------------------
 
+int Pvp::getGcwFactionBaseBonusPercent(CreatureObject const & creature)
+{
+	bool const imperial = PvpData::isImperialFactionId(creature.getPvpFaction());
+	if (ServerWorld::isSpaceScene() || (!imperial && !PvpData::isRebelFactionId(creature.getPvpFaction())))
+		return 0;
+
+	// GU17.2 lists four player base sizes, each with a combatant and an SF variant.
+	struct BaseBonus
+	{
+		float radius;
+		int percent;
+	};
+	typedef std::map<std::string, BaseBonus> Bonuses;
+	static Bonuses const imperialBases = {
+		{ "object/building/faction_perk/hq/hq_s01_imp.iff", { 750.0f, 1 } },
+		{ "object/building/faction_perk/hq/hq_s01_imp_pvp.iff", { 750.0f, 2 } },
+		{ "object/building/faction_perk/hq/hq_s02_imp.iff", { 1000.0f, 3 } },
+		{ "object/building/faction_perk/hq/hq_s02_imp_pvp.iff", { 1000.0f, 5 } },
+		{ "object/building/faction_perk/hq/hq_s03_imp.iff", { 1250.0f, 6 } },
+		{ "object/building/faction_perk/hq/hq_s03_imp_pvp.iff", { 1250.0f, 8 } },
+		{ "object/building/faction_perk/hq/hq_s04_imp.iff", { 1500.0f, 10 } },
+		{ "object/building/faction_perk/hq/hq_s04_imp_pvp.iff", { 1500.0f, 12 } },
+	};
+	static Bonuses const rebelBases = {
+		{ "object/building/faction_perk/hq/hq_s01_rebel.iff", { 750.0f, 1 } },
+		{ "object/building/faction_perk/hq/hq_s01_rebel_pvp.iff", { 750.0f, 2 } },
+		{ "object/building/faction_perk/hq/hq_s02_rebel.iff", { 1000.0f, 3 } },
+		{ "object/building/faction_perk/hq/hq_s02_rebel_pvp.iff", { 1000.0f, 5 } },
+		{ "object/building/faction_perk/hq/hq_s03_rebel.iff", { 1250.0f, 6 } },
+		{ "object/building/faction_perk/hq/hq_s03_rebel_pvp.iff", { 1250.0f, 8 } },
+		{ "object/building/faction_perk/hq/hq_s04_rebel.iff", { 1500.0f, 10 } },
+		{ "object/building/faction_perk/hq/hq_s04_rebel_pvp.iff", { 1500.0f, 12 } },
+	};
+	Bonuses const & bases = imperial ? imperialBases : rebelBases;
+	Vector const position = creature.findPosition_w();
+	std::vector<ServerObject *> nearby;
+	ServerWorld::findNonCreaturesInRange(position, 1500.0f, nearby);
+	int total = 0;
+	for (ServerObject const * object : nearby)
+	{
+		if (!object || !object->asBuildingObject())
+			continue;
+
+		Bonuses::const_iterator const entry = bases.find(object->getTemplateName());
+		if (entry != bases.end() && position.magnitudeBetweenSquared(object->findPosition_w()) <= entry->second.radius * entry->second.radius)
+			total += entry->second.percent;
+	}
+	return total;
+}
+
+// ----------------------------------------------------------------------
+
 bool Pvp::getGcwDefenderRegionBonus(CreatureObject const & creature, PlayerObject const & player, float & bonus)
 {
 	std::string const & playerCurrentGcwRegion = player.getCurrentGcwRegion();

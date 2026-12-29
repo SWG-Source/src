@@ -154,6 +154,7 @@ public:
 	static int calculateGcwImperialScorePercentile(std::string const & gcwCategory, std::map<std::string, std::pair<uint64, uint64> > const & gcwImperialScore, std::map<std::string, std::pair<uint64, uint64> > const & gcwRebelScore);
 	static float getGcwDefenderRegionImperialBonus(std::string const & scoreCategory);
 	static float getGcwDefenderRegionRebelBonus(std::string const & scoreCategory);
+	static int getGcwFactionBaseBonusPercent(CreatureObject const & creature);
 	static bool getGcwDefenderRegionBonus(CreatureObject const & creature, PlayerObject const & player, float & bonus);
 
 private:
