@@ -7616,6 +7616,10 @@ bool PlayerObject::modifyCollectionSlotValue(std::string const & slotName, int64
 					b.clearBit(slotInfo->beginSlotId);
 					collections->set(b);
 
+					// A transferred fishing record can revoke the title currently on display.
+					if (slotInfo->collection.name == "fish_record_current_holder_collection" && getTitle() == slotInfo->name)
+						setTitle(std::string());
+
 					LOG("CustomerService", ("Collection:%s removed collection %d (%s/%s/%s/%s)",
 						getAccountDescription().c_str(),
 						slotInfo->absoluteBeginSlotId,
