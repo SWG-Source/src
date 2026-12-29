@@ -162,6 +162,12 @@ namespace VeteranRewardManagerNamespace
 	FeatureIdBlockedBySubscriptionBitMap ms_featureIdBlockedBySubscriptionBits;
 	int ms_overrideAccountAge=0;
 
+	// Project SWG account features for the five Series 8 rows in veteran_rewards/events.tab.
+	bool isSeries8Entitlement(uint32 featureId)
+	{
+		return featureId >= 19080201u && featureId <= 19080205u;
+	}
+
 	RewardEvent * getRewardEventByName(std::string const & eventName);
 	RewardItem  * getRewardItemByName(std::string const & itemName);
 	
@@ -604,6 +610,11 @@ void VeteranRewardManager::handleClaimRewardsReply(StationId stationId, NetworkI
 
 	if (result)
 	{
+		// Login permits the reserving character to retry a failed delivery. A late reply after a
+		// successful delivery must not grant the same item again.
+		if (isSeries8Entitlement(accountFeatureId) && playerCreature->getObjVars().hasItem(ms_consumedEventsObjvar + "." + rewardEvent))
+			return;
+
 		// one final check to make sure player is qualified to receive the item; don't
 		// need to do it if it's a feature id reward, since the verification has
 		// already been done by the LoginServer, which has access to up-to-date feature
@@ -1822,7 +1833,8 @@ bool RewardEvent::hasPlayerTriggered(CreatureObject const & playerCreature) cons
 	if (client->isUsingAdminLogin())
 		return false; // Admin logins don't trigger rewards
 
-	if (ConfigServerGame::getVeteranDebugTriggerAll())
+	// The replay configuration normally exposes all rewards. Series 8 still requires a server grant.
+	if (ConfigServerGame::getVeteranDebugTriggerAll() && !isSeries8Entitlement(m_accountFeatureId))
 		return true;
 
 	unsigned int entitledTime = client->getEntitlementEntitledTime();
