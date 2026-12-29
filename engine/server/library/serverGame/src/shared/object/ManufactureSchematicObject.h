@@ -66,6 +66,7 @@ public:
 	NetworkId                       getOriginalId() const;
 
 	bool                            mustDestroyIngredients() const;
+	int                             getRequiredComponentStackSize(char const * templateName) const;
 
 	bool                            getSlot(const StringId & name, Crafting::IngredientSlot & data);
 	virtual bool                    getSlot(int index, Crafting::IngredientSlot & data, bool flag) const;
@@ -163,6 +164,7 @@ protected:
 	virtual const SharedObjectTemplate *  getDefaultSharedTemplate() const;
 
 private:
+	bool                            shouldReturnStackRemainder(TangibleObject const & component) const;
 	ManufactureSchematicObject();
 	ManufactureSchematicObject(const ManufactureSchematicObject& rhs);
 	ManufactureSchematicObject&	operator=(const ManufactureSchematicObject& rhs);

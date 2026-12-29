@@ -1808,6 +1808,12 @@ Crafting::CraftingError PlayerObject::fillSlot(int slotIndex, int slotOptionInde
 		// test if the component is a factory
 		FactoryObject * factory = dynamic_cast<FactoryObject *>(ingredient);
 
+		// Check the intact stack before moving anything into the crafting tool.
+		int const requiredStack = manfSchematic->getRequiredComponentStackSize(slotIngredient.ingredient.c_str());
+		if (requiredStack > 1 && (factory || ingredient->getCount() != requiredStack ||
+			!ingredient->getObjectTemplateName() || slotIngredient.ingredient != ingredient->getObjectTemplateName()))
+			return Crafting::CE_wrongComponent;
+
 		// if this is an old-style factory, we can't use it directly in crafting
 		if (factory != nullptr && !factory->getLoadContents())
 			factory = nullptr;
@@ -2412,7 +2418,17 @@ int PlayerObject::startCraftingExperiment ()
 			{
 				currentIngredientCount += (*iter)->count;
 			}
-			if (currentIngredientCount != draftSlot.options[static_cast<unsigned int>(slot.draftSlotOption)].ingredients[0].count)
+			ServerIntangibleObjectTemplate::SimpleIngredient const & required = draftSlot.options[static_cast<unsigned int>(slot.draftSlotOption)].ingredients[0];
+			int const requiredStack = manfSchematic->getRequiredComponentStackSize(required.ingredient.c_str());
+			if (requiredStack > 1)
+			{
+				Crafting::ComponentIngredient const * const component = slot.ingredients.size() == 1
+					? dynamic_cast<Crafting::ComponentIngredient const *>(slot.ingredients.front().get()) : nullptr;
+				TangibleObject const * const stack = component ? manfSchematic->getComponent(*component) : nullptr;
+				if (!stack || stack->getCount() != requiredStack)
+					return -Crafting::CE_partialSlotAssembly;
+			}
+			if (currentIngredientCount != required.count)
 			{
 				DEBUG_WARNING(true, ("Player %s tried to start crafting experimentation with partially full slot #%d.", myIdString, i));
 				return -Crafting::CE_partialSlotAssembly;

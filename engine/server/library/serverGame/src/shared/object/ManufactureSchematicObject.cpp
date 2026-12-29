@@ -54,6 +54,8 @@
 #include "sharedUtility/DataTable.h"
 #include "sharedUtility/DataTableManager.h"
 
+#include <cstring>
+
 
 namespace ManufactureSchematicObjectNamespace
 {
@@ -566,6 +568,22 @@ bool ManufactureSchematicObject::mustDestroyIngredients() const
 		return draft->mustDestroyIngredients();
 	return false;
 }	// ManufactureSchematicObject::mustDestroyIngredients
+
+// A template slot counts objects. GU19.19 requires one whole stack for this component.
+int ManufactureSchematicObject::getRequiredComponentStackSize(char const * templateName) const
+{
+	static uint32 const syntheticBait = Crc::normalizeAndCalculate("object/draft_schematic/food/synthetic_bait.iff");
+	if (getDraftSchematic() == syntheticBait && templateName && std::strcmp(templateName, "object/tangible/fishing/bait/bait_chum.iff") == 0)
+		return 250;
+	return 1;
+}
+
+// Ordinary stacks return all but one unit. The bait recipe consumes its entire verified stack.
+bool ManufactureSchematicObject::shouldReturnStackRemainder(TangibleObject const & component) const
+{
+	return component.getCount() > 1 && dynamic_cast<FactoryObject const *>(&component) == nullptr &&
+		getRequiredComponentStackSize(component.getObjectTemplateName()) == 1;
+}
 
 //-----------------------------------------------------------------------
 
@@ -1319,7 +1337,7 @@ void ManufactureSchematicObject::clearSlotSources()
 			{
 				bool destroyItem = true;
 				TangibleObject* to = safe_cast<ServerObject*>((*iter).getObject())->asTangibleObject();
-				if (to && (to->getCount() > 1) && (dynamic_cast<FactoryObject *>(to) == nullptr))
+				if (to && shouldReturnStackRemainder(*to))
 				{
 					if (inventory == nullptr)
 					{
@@ -2194,7 +2212,7 @@ void ManufactureSchematicObject::destroyAllIngredients()
 				{
 					bool destroyItem = true;
 					TangibleObject* to = safe_cast<ServerObject*>(itemId.getObject())->asTangibleObject();
-					if (to && (to->getCount() > 1) && (dynamic_cast<FactoryObject *>(to) == nullptr))
+					if (to && shouldReturnStackRemainder(*to))
 					{
 						if (inventory == nullptr)
 						{
@@ -2645,7 +2663,7 @@ bool ManufactureSchematicObject::setObjectComponents(TangibleObject * object, bo
 						}
 
 						bool destroyItem = true;
-						if ((testComponent->getCount() > 1) && (dynamic_cast<FactoryObject *>(testComponent) == nullptr))
+						if (shouldReturnStackRemainder(*testComponent))
 						{
 							if (inventory == nullptr)
 							{
@@ -2729,7 +2747,7 @@ bool ManufactureSchematicObject::setObjectComponents(TangibleObject * object, bo
 
 				bool destroyItem = true;
 				TangibleObject* to = temp->asTangibleObject();
-				if (to && (to->getCount() > 1) && (dynamic_cast<FactoryObject *>(to) == nullptr))
+				if (to && shouldReturnStackRemainder(*to))
 				{
 					if (inventory == nullptr)
 					{
