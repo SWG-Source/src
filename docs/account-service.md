@@ -27,3 +27,13 @@ Run the standalone configuration and outage checks on Linux with libcurl develop
 g++ -std=c++17 tests/regression/AccountServiceConfigTest.cpp engine/server/application/ConnectionServer/src/shared/AccountTimeApi.cpp -lcurl -o /tmp/swg-account-config
 /tmp/swg-account-config
 ```
+
+## Managed sessions
+
+Use the matching accounts API with [AccountService] enabled. Upgrade the API before the native server. POST /admit replaces the old time-only request on the native configuration path. With limits disabled it returns the same four day counts. With limits enabled it additionally reserves a session. This is independent of the external authentication endpoint. Keep the game credential server-side.
+
+The API controls the optional eight-character cap per galaxy and four-online cap across galaxies. All participating galaxies must use the same service. Configure live player reads before enabling creation. Keep current galaxy and login database limits consistent with the desired cap. Existing lower limits still apply. Do not enable or disable limits mid-session. See the accounts README for deployment settings.
+
+Build tests/regression/AccountSessionTest.cpp with the same C++17 and libcurl flags as the configuration test. Supply SWG_ACCOUNT_GAME_KEY through the environment and pass the disposable API origin as the only argument. The test requires a synthetic account 42 named pilot, seven characters in a disposable live roster for kuat, default caps enabled and no other sessions. Never point the test at a running galaxy.
+
+For full server QA, connect four distinct characters in sequence with the Win64 client, including one on a second galaxy. Confirm another connection or a duplicate character cannot evict a current player. Disconnect one character and reconnect it. Exercise creation at seven and eight characters, verify logout and stale reservation expiry, then repeat with limits off. Keep staff reservations disabled pending verified staff identities.

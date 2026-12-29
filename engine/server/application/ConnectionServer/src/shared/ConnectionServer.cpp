@@ -255,6 +255,10 @@ ConnectionServer::addNewClient(ClientConnection *cconn, const NetworkId &oid, Ga
     static ConnectionServer &cs = instance();
     ClientMap::iterator i = cs.clientMap.find(oid);
     if (i != cs.clientMap.end()) {
+        if (cconn->hasAccountSession()) {
+            dropClient(cconn, "Duplicate character login");
+            return;
+        }
         if (cconn->getClient()) {
             WARNING_STRICT_FATAL(true, ("Client already connected, attempting to drop old one\n"));
             dropClient(cconn, "Duplicate Login");
@@ -360,7 +364,7 @@ void ConnectionServer::dropClient(ClientConnection *conn, const std::string &des
     }
 
     // Remove entry from the connected map
-    cs.removeFromConnectedMap(conn->getSUID());
+    cs.removeFromConnectedMap(conn->getSUID(), conn);
 
     conn->disconnect();
 }
@@ -389,9 +393,11 @@ void ConnectionServer::addConnectedClient(uint32 suid, ClientConnection *conn) {
 ClientConnection *ConnectionServer::getClientConnection(const uint32 suid) {
     static ConnectionServer &cs = instance();
     ClientConnection *result = 0;
-    SuidMap::const_iterator i = cs.connectedMap.find(suid);
-    if (i != cs.connectedMap.end()) {
-        result = (*i).second;
+    // Only one managed connection per station/galaxy may be awaiting handoff.
+    auto const range = cs.connectedMap.equal_range(suid);
+    for (auto i = range.first; i != range.second; ++i) {
+        result = i->second;
+        if (!result->getHasBeenSentToGameServer()) break;
     }
     return result;
 }
@@ -532,8 +538,8 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
             DEBUG_REPORT_LOG(true, ("Client is Dropping connection\n"));
             ClientConnection *cconn = const_cast<ClientConnection *>(static_cast<const ClientConnection *>(&source));//lint !e826 // info: Suspiscious pointer-to-pointer conversion (area too small)
 
-            //tell CentralServer
-            if (centralConnection) {
+            // A closing character must not clear another pending connection's route.
+            if (centralConnection && getClientConnection(cconn->getSUID()) == cconn) {
                 GenericValueTypeMessage <StationId> const msg("ClientConnectionClosed", cconn->getSUID());
                 centralConnection->send(msg, true);
             }
@@ -555,7 +561,7 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
                 //If they aren't connected to the game yet, they're probably on the pending list.
                 //removePendingCharacter(cconn->getSUID());
             }
-            removeFromConnectedMap(cconn->getSUID());
+            removeFromConnectedMap(cconn->getSUID(), cconn);
             break;
         }
         case constcrc("ConnectionServerId") : {
@@ -756,7 +762,7 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
                 }
             }
 
-            if (client && (!handledByPseudoClient)) {
+            if (client && (!handledByPseudoClient) && (!client->hasAccountSession() || clientIsForSameCharacterId)) {
                 static const std::string loginTrace("TRACE_LOGIN");
                 LOG(loginTrace, ("GameServerForLoginMessage(%d, %s)", client->getSUID(), client->getCharacterId().getValueString().c_str()));
                 client->handleGameServerForLoginMessage(msg.getServer());
@@ -849,7 +855,7 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
             GenericValueTypeMessage <std::pair<uint32, std::string>> const msg(ri);
 
             ClientConnection *client = getClientConnection(msg.getValue().first);
-            if (client && !client->isUsingAdminLogin() && !client->getIsSecure()) {
+            if (client && !client->hasAccountSession() && !client->isUsingAdminLogin() && !client->getIsSecure()) {
                 std::string s = "New Connection on galaxy ";
                 s += msg.getValue().second;
 
@@ -970,6 +976,13 @@ void ConnectionServer::run(void) {
  */
 void ConnectionServer::update() {
     AccountTimeApi::update();
+    static Timer sessionTimer(2.0f);
+    if (AccountTimeApi::enabled() && sessionTimer.updateZero(Clock::frameTime())) {
+        for (auto it = connectedMap.begin(); it != connectedMap.end(); ) {
+            ClientConnection *connection = (it++)->second;
+            connection->maintainAccountSession();
+        }
+    }
     if (centralConnection) {
         static Timer t(5.0f);
         if (t.updateZero(Clock::frameTime())) {
@@ -1073,8 +1086,7 @@ void ConnectionServer::unsetupConnections() {
         SuidMap::iterator i = instance().connectedMap.begin();
         if (i != instance().connectedMap.end()) {
             ClientConnection *c = (*i).second;
-            uint32 suid = (*i).first;
-            IGNORE_RETURN(instance().connectedMap.erase(suid));
+            instance().connectedMap.erase(i);
             if (c) {
                 ConnectionServer::dropClient(c, "ConnectionServer shutting down.");
                 delete c;
@@ -1260,9 +1272,9 @@ int ConnectionServer::getNumberOfGameServers() {
 
 //-----------------------------------------------------------------------
 
-void ConnectionServer::removeConnectedCharacter(uint32 suid) {
+void ConnectionServer::removeConnectedCharacter(uint32 suid, ClientConnection *conn) {
     static ConnectionServer &cs = instance();
-    cs.removeFromConnectedMap(suid);
+    cs.removeFromConnectedMap(suid, conn);
 }
 //-----------------------------------------------------------------------
 
@@ -1327,13 +1339,9 @@ void ConnectionServer::removeFromClientMap(const NetworkId &oid) {
 //-----------------------------------------------------------------------
 
 void ConnectionServer::addToConnectedMap(uint32 suid, ClientConnection *cconn) {
-    SuidMap::iterator i = connectedMap.find(suid);
-    if (i == connectedMap.end()) {
-        connectedMap[suid] = cconn;
-    } else {
-        DEBUG_WARNING(true, ("Attempt made to log in an additional character from the same account"));
-        connectedMap[suid] = cconn;
-    }
+    if (!cconn->hasAccountSession())
+        connectedMap.erase(suid); // Legacy single-connection behavior.
+    connectedMap.emplace(suid, cconn);
 
     if (((cconn->getSubscriptionFeatures() & ClientSubscriptionFeature::FreeTrial) != 0) &&
         ((cconn->getSubscriptionFeatures() & ClientSubscriptionFeature::Base) == 0)) {
@@ -1347,11 +1355,14 @@ void ConnectionServer::addToConnectedMap(uint32 suid, ClientConnection *cconn) {
 
 // ----------------------------------------------------------------------
 
-void ConnectionServer::removeFromConnectedMap(uint32 suid) {
-    SuidMap::iterator i = connectedMap.find(suid);
-    if (i != connectedMap.end()) {
+void ConnectionServer::removeFromConnectedMap(uint32 suid, ClientConnection *conn) {
+    auto const range = connectedMap.equal_range(suid);
+    for (auto i = range.first; i != range.second; ++i) {
+        if (i->second != conn) continue;
         connectedMap.erase(i);
+        break;
     }
+    if (connectedMap.count(suid)) return;
 
     FreeTrialsSet::iterator j = freeTrials.find(suid);
     if (j != freeTrials.end()) {

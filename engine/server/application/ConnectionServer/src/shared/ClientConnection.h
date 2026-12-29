@@ -7,6 +7,8 @@
 //-----------------------------------------------------------------------
 
 #include "Client.h"
+#include "AccountTimeApi.h"
+#include <chrono>
 #include "Unicode.h"
 #include "serverUtility/ServerConnection.h"
 #include "sharedFoundation/NetworkId.h"
@@ -25,6 +27,9 @@ class ConnectionCreateCharacter;
 class ClientConnection : public ServerConnection
 {
 public:
+    bool hasAccountSession() const { return !m_admission.token.empty(); }
+    void maintainAccountSession();
+
 	struct CharacterData
 	{
 		Unicode::String  name;
@@ -135,6 +140,12 @@ private:
 	// hang on to a character create request while we check with the LoginServer
 	// one last time to make sure the account can create a new character
 	ConnectionCreateCharacter *       m_pendingCharacterCreate;
+    AccountTimeApi::Admission m_admission;
+    std::chrono::steady_clock::time_point m_renewed{};
+    bool m_sessionActivated = false;
+    NetworkId m_requestedCharacter = NetworkId::cms_invalid;
+    void releaseAccountSession();
+    void submitCharacterCreate();
 
 	bool                              m_canSkipTutorial;
 	NetworkId                         m_characterId;

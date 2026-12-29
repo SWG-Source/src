@@ -19,6 +19,15 @@ namespace AccountTimeApi
     void cancel(void const *owner);
     bool lookup(void const *owner, unsigned int station, std::string const &login, Callback callback);
     bool resolve(void const *owner, unsigned int station, std::string const &login, Callback callback);
+    struct Admission
+    {
+        std::string token;
+        bool canCreate = true;
+    };
+    bool admit(void const *owner, unsigned int station, std::string const &login, Admission &admission, Callback callback);
+    enum class Action { Create, Activate, Renew, Release };
+    bool session(void const *owner, unsigned int station, Admission const &admission, Action action,
+                 Callback callback = {}, std::string const &character = {});
     bool notifyLogin(unsigned int station);
     void update();
 }

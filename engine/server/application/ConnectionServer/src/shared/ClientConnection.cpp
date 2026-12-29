@@ -103,12 +103,10 @@ ClientConnection::ClientConnection(UdpConnectionMT *u, TcpClient *t)
 //-----------------------------------------------------------------------
 
 ClientConnection::~ClientConnection() {
-    AccountTimeApi::cancel(this);
+    releaseAccountSession();
     bool hasBeenKicked = false;
 
-    if (ConnectionServer::getClientConnection(m_suid) == this) {
-        ConnectionServer::removeConnectedCharacter(m_suid);
-    }
+    ConnectionServer::removeConnectedCharacter(m_suid, this);
     if (m_client) {
         hasBeenKicked = m_client->hasBeenKicked();
         delete m_client;
@@ -238,6 +236,8 @@ void ClientConnection::handleSelectCharacterMessage(const SelectCharacter &msg) 
         return;
     }
 
+    if (hasAccountSession() && (m_pendingCharacterCreate || AccountTimeApi::pending(this))) return;
+    m_requestedCharacter = msg.getId();
     m_validatingCharacter = true;
 
     // The client is picking a character from the list the Login Server gave him.
@@ -349,13 +349,14 @@ void ClientConnection::handleClientIdMessage(const ClientIdMsg& msg)
 					ConnectionServer::dropClient(this, "Account time lookup failed");
 					return;
 				}
+				m_renewed = std::chrono::steady_clock::now();
 				onValidateClient(m_suid, m_accountName, m_isSecure, nullptr,
 					ConfigConnectionServer::getDefaultGameFeatures(), ConfigConnectionServer::getDefaultSubscriptionFeatures(),
 					days[0], days[1], days[2], days[3], ConfigConnectionServer::getFakeBuddyPoints());
 			};
 			if (!AccountTimeApi::enabled())
 				complete(true, {});
-			else if (!AccountTimeApi::lookup(this, m_suid, m_accountName, complete))
+			else if (!AccountTimeApi::admit(this, m_suid, m_accountName, m_admission, complete))
 				complete(false, {});
 		}
 	}
@@ -375,8 +376,13 @@ ClientConnection::onIdValidated(bool canLogin, bool canCreateRegularCharacter, b
     //@todo start session with station.
     //@todo add more permissions to this message as needed.
 
+    if (!m_admission.canCreate) {
+        canCreateRegularCharacter = false;
+        canCreateJediCharacter = false;
+    }
     // resume character creation
     if (m_pendingCharacterCreate) {
+        if (AccountTimeApi::pending(this)) return;
         if (!m_pendingCharacterCreate->getUseNewbieTutorial() && !canSkipTutorial) {
             LOG("TraceCharacterCreation", ("%d failed character creation. The client is not allowed to skip the tutorial", getSUID()));
             // This is probably a hack attempt, because the Client was already told they couldn't skip the tutorial
@@ -393,10 +399,9 @@ ClientConnection::onIdValidated(bool canLogin, bool canCreateRegularCharacter, b
             LOG("ClientDisconnect", ("Disconnecting %u because they tried to create a regular character without permission.\n", getSUID()));
             disconnect();
         } else {
-            ConnectionServer::sendToCentralProcess(*m_pendingCharacterCreate);
-            LOG("TraceCharacterCreation", ("%d character creation request sent to CentralServer", getSUID()));
-
             m_hasRequestedCharacterCreate = true;
+            submitCharacterCreate();
+            return;
         }
 
         delete m_pendingCharacterCreate;
@@ -467,8 +472,52 @@ ClientConnection::onIdValidated(bool canLogin, bool canCreateRegularCharacter, b
 
 //-----------------------------------------------------------------------
 
-void ClientConnection::onConnectionClosed() {
+void ClientConnection::releaseAccountSession() {
     AccountTimeApi::cancel(this);
+    AccountTimeApi::cancel(&m_admission);
+    if (hasAccountSession()) {
+        AccountTimeApi::session(nullptr, m_suid, m_admission, AccountTimeApi::Action::Release);
+        m_admission.token.clear();
+    }
+}
+
+void ClientConnection::maintainAccountSession() {
+    if (!hasAccountSession()) return;
+    using namespace std::chrono;
+    auto const elapsed = steady_clock::now() - m_renewed;
+    // Stop before the two-minute database lease can expire, even if the API is offline.
+    if (elapsed >= seconds(100)) {
+        disconnect();
+        return;
+    }
+    if (elapsed < seconds(35) || AccountTimeApi::pending(&m_admission)) return;
+    auto const sent = steady_clock::now();
+    AccountTimeApi::session(&m_admission, m_suid, m_admission, AccountTimeApi::Action::Renew,
+        [this, sent](bool ok, AccountTimeApi::Days) { if (ok) m_renewed = sent; });
+}
+
+void ClientConnection::submitCharacterCreate() {
+    if (!hasAccountSession()) {
+        ConnectionServer::sendToCentralProcess(*m_pendingCharacterCreate);
+        delete m_pendingCharacterCreate;
+        m_pendingCharacterCreate = nullptr;
+        return;
+    }
+    auto finish = [this](bool ok, AccountTimeApi::Days) {
+        if (!ok) {
+            disconnect();
+            return;
+        }
+        ConnectionServer::sendToCentralProcess(*m_pendingCharacterCreate);
+        delete m_pendingCharacterCreate;
+        m_pendingCharacterCreate = nullptr;
+    };
+    if (!AccountTimeApi::session(this, m_suid, m_admission, AccountTimeApi::Action::Create, finish))
+        disconnect();
+}
+
+void ClientConnection::onConnectionClosed() {
+    releaseAccountSession();
     ServerConnection::onConnectionClosed();
     static MessageConnectionCallback m("ClientConnectionClosed");
     emitMessage(m);
@@ -944,6 +993,7 @@ void ClientConnection::onReceive(const Archive::ByteStream &message) {
                     break;
                 }
                 case constcrc("ClientCreateCharacter") : {
+                    if (hasAccountSession() && (m_validatingCharacter || AccountTimeApi::pending(this))) break;
                     if (m_hasBeenValidated && !m_hasSelectedCharacter) //lint !e774 no this doesn't always eval to true
                     {
                         ClientCreateCharacter clientCreate(ri);
@@ -984,7 +1034,7 @@ void ClientConnection::onReceive(const Archive::ByteStream &message) {
                                 DEBUG_REPORT_LOG(true, ("Biography shortened to 1024 characters.\n"));
                             }
 
-                            if (m_isAdminAccount) {
+                            if (m_isAdminAccount && !hasAccountSession()) {
                                 ConnectionCreateCharacter connectionCreate(m_suid, clientCreate.getCharacterName(), clientCreate.getTemplateName(), clientCreate.getScaleFactor(), clientCreate.getStartingLocation(), clientCreate.getAppearanceData(), clientCreate.getHairTemplateName(), clientCreate.getHairAppearanceData(), clientCreate.getProfession(), clientCreate.getJedi(), biography, clientCreate.getUseNewbieTutorial(), clientCreate.getSkillTemplate(), clientCreate.getWorkingSkill(), m_isAdminAccount, false, m_featureBitsGame);
 
                                 ConnectionServer::sendToCentralProcess(connectionCreate);
@@ -1204,8 +1254,25 @@ bool ClientConnection::sendToGameServer(GameConnection *c) {
     bool result = false;
 
     if (c && m_hasSelectedCharacter && m_hasBeenValidated) {
+        if (hasAccountSession() && !m_sessionActivated) {
+            if (AccountTimeApi::pending(this)) return false;
+            uint32 const server = c->getGameServerId();
+            auto finish = [this, server](bool ok, AccountTimeApi::Days) {
+                if (!ok) {
+                    disconnect();
+                    return;
+                }
+                m_sessionActivated = true;
+                if (!sendToGameServer(server)) disconnect();
+            };
+            if (!AccountTimeApi::session(this, m_suid, m_admission, AccountTimeApi::Action::Activate,
+                                         finish, m_characterId.getValueString()))
+                disconnect();
+            return false;
+        }
         //create a new client
         ConnectionServer::addNewClient(this, m_characterId, c, m_targetScene, m_sendToStarport);
+        if (m_sessionActivated && !m_client) return false;
 
         LoggedInMessage m(m_suid);
         ConnectionServer::sendToCentralProcess(m);
@@ -1229,6 +1296,8 @@ ClientConnection::onCharacterValidated(bool isValid, const NetworkId &character,
         DEBUG_REPORT_LOG(true, ("Got unexpected onCharacterValidated() for account %u.\n", getSUID()));
         return;
     }
+    // Ignore a delayed positive reply for a different character on this account.
+    if (isValid && hasAccountSession() && character != m_requestedCharacter) return;
     m_validatingCharacter = false;
 
     if (isValid) {
@@ -1286,6 +1355,11 @@ ClientConnection::onValidateClient(StationId suid, const std::string &username, 
         m_sessionId = id;
     }
 
+    if (hasAccountSession() && m_requestedSuid != 0 && suid != m_requestedSuid) {
+        // A reservation for one station must not be used to enter as another.
+        disconnect();
+        return;
+    }
     if (m_requestedSuid != 0 && suid != m_requestedSuid) {
         //verify internal, secure, is on the god list
         bool loginOK = false;
@@ -1396,7 +1470,7 @@ ClientConnection::onValidateClient(StationId suid, const std::string &username, 
 
     // ask CentralServer to tell all other ConnectionServers on this galaxy to drop duplicate connections for this account
     // and ask CentralServer (via LoginServer) to tell all ConnectionServers on other galaxies to drop duplicate connections for this account
-    if (!m_usingAdminLogin && !m_isSecure) {
+    if (!hasAccountSession() && !m_usingAdminLogin && !m_isSecure) {
         GenericValueTypeMessage <std::pair<uint32, std::string>> const dropDuplicateConnections("ConnSrvDropDupeConns", std::make_pair(m_suid, m_sessionId));
         ConnectionServer::sendToCentralProcess(dropDuplicateConnections);
     }

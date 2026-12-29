@@ -27,7 +27,8 @@ namespace
         curl_slist *headers = nullptr;
         void const *owner = nullptr;
         AccountTimeApi::Callback callback;
-        bool resolve = false;
+        bool noContent = false;
+        AccountTimeApi::Admission *admission = nullptr;
         std::string response;
 
         ~Request()
@@ -72,7 +73,9 @@ namespace
         return length;
     }
 
-    bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback, bool resolve = false)
+    bool submit(void const *owner, unsigned int station, std::string const &login, AccountTimeApi::Callback callback,
+                std::string const &path = "/time", AccountTimeApi::Admission *admission = nullptr,
+                std::string const &token = {}, std::string const &character = {})
     {
         if (!AccountTimeApi::enabled()) return false;
         auto const *base = settings.configured ? settings.endpoint.c_str() : std::getenv("SWG_ACCOUNT_TIME_URL");
@@ -91,13 +94,16 @@ namespace
         CURL *easy = request->easy;
         if (!easy || !request->add(std::string("Authorization: Bearer ") + key) ||
             !request->add("Accept: text/plain")) return false;
-        if (owner && (login.empty() || login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
+        if (owner && token.empty() && (login.empty() || login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
             !request->add("X-SWG-Login: " + login))) return false;
-        request->resolve = resolve;
+        if (!token.empty() && !request->add("X-SWG-Session: " + token)) return false;
+        if (!character.empty() && !request->add("X-SWG-Character: " + character)) return false;
+        request->noContent = path != "/time" && path != "/admit";
+        request->admission = admission;
         request->owner = owner;
         request->callback = std::move(callback);
         std::string const url = origin + "/api/v1/game/" + galaxy + "/accounts/" +
-            std::to_string(station) + (resolve ? "/resolve" : owner ? "/time" : "/gameplay-login");
+            std::to_string(station) + path;
         if (curl_easy_setopt(easy, CURLOPT_URL, url.c_str()) ||
             curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request->headers) ||
             curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||
@@ -105,7 +111,7 @@ namespace
             curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 3000L) ||
             curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive) ||
             curl_easy_setopt(easy, CURLOPT_WRITEDATA, request.get()) ||
-            ((!owner || resolve) && curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "")) ||
+            (path != "/time" && curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "")) ||
             curl_multi_add_handle(q.multi, easy) != CURLM_OK) return false;
         q.requests.emplace(easy, std::move(request));
         return true;
@@ -185,12 +191,41 @@ bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::strin
         auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
         if (!mode || std::string(mode) != "passthrough") return false;
     }
-    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), true);
+    return owner && callback && !pending(owner) && submit(owner, station, login, std::move(callback), "/resolve");
+}
+
+bool AccountTimeApi::admit(void const *owner, unsigned int station, std::string const &login,
+                           Admission &admission, Callback callback)
+{
+    if (!settings.configured) return lookup(owner, station, login, std::move(callback));
+    return owner && callback && !pending(owner) &&
+        submit(owner, station, login, std::move(callback), "/admit", &admission);
+}
+
+bool AccountTimeApi::session(void const *owner, unsigned int station, Admission const &admission,
+                             Action action, Callback callback, std::string const &character)
+{
+    if (admission.token.size() != 32 ||
+        admission.token.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+    if (action != Action::Release && (!owner || !callback || pending(owner))) return false;
+    std::string path;
+    switch (action)
+    {
+        case Action::Activate:
+            if (character.empty() || character.find_first_not_of("0123456789") != std::string::npos) return false;
+            path = "/session/activate";
+            break;
+        case Action::Renew: path = "/session/renew"; break;
+        case Action::Release: path = "/session/release"; break;
+        case Action::Create: path = "/session/create"; break;
+        default: return false;
+    }
+    return submit(owner, station, "", std::move(callback), path, nullptr, admission.token, character);
 }
 
 bool AccountTimeApi::notifyLogin(unsigned int station)
 {
-    return submit(nullptr, station, "", {});
+    return submit(nullptr, station, "", {}, "/gameplay-login");
 }
 
 void AccountTimeApi::update()
@@ -227,7 +262,7 @@ void AccountTimeApi::update()
                 std::fprintf(stderr, "Account time login notification failed (HTTP %ld)\n", status);
             continue;
         }
-        if (request->resolve)
+        if (request->noContent)
         {
             request->callback(status == 204 && messageResult == CURLE_OK, {});
             continue;
@@ -237,6 +272,16 @@ void AccountTimeApi::update()
         for (auto &d : days)
             if (!(body >> d) || d > 4000000) ok = false;
         body >> std::ws;
+        if (ok && request->admission && !body.eof())
+        {
+            std::string token;
+            int allowed = -1;
+            if (!(body >> token >> allowed) || token.size() != 32 ||
+                token.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                (allowed != 0 && allowed != 1)) ok = false;
+            body >> std::ws;
+            if (ok && body.eof()) *request->admission = {token, allowed == 1};
+        }
         request->callback(ok && body.eof(), days);
     }
 }

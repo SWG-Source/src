@@ -42,7 +42,7 @@ class ConnectionServer : public MessageDispatch::Receiver
 		
 	typedef std::unordered_map<uint32, GameConnection *>              GameServerMap;
 	typedef std::unordered_map<NetworkId, Client *,NetworkId::Hash>   ClientMap;
-	typedef std::unordered_map<uint32, ClientConnection *>            SuidMap;
+	typedef std::unordered_multimap<uint32, ClientConnection *>            SuidMap;
 	typedef std::set<uint32>                                     FreeTrialsSet;
 	
 	static void                   addNewClient(ClientConnection* cconn, const NetworkId &oid, GameConnection* gconn, const std::string &sceneName, bool sendToStarport );
@@ -74,7 +74,7 @@ class ConnectionServer : public MessageDispatch::Receiver
 	static KeyShare::Token        makeToken(const unsigned char * newData, const uint32 dataLen);
 	static void                   pushKey(const KeyShare::Key & newKey);
 	void                          receiveMessage(const MessageDispatch::Emitter & source, const MessageDispatch::MessageBase & message);
-	static void                   removeConnectedCharacter(uint32 suid);
+	static void                   removeConnectedCharacter(uint32 suid, ClientConnection *conn);
 	static void                   run(void);
 	static void                   sendToCentralProcess(const GameNetworkMessage& msg);
 	static void                   addRecoveringClient(const NetworkId& networkId);		
@@ -95,7 +95,7 @@ private:
 	void                    removeFromClientMap(const NetworkId &oid);
 
 	void                    addToConnectedMap(uint32 suid, ClientConnection* conn);
-	void                    removeFromConnectedMap(uint32 suid);
+	void                    removeFromConnectedMap(uint32 suid, ClientConnection *conn);
 
 	void                    updatePopulationOnCentralServer();
 	
