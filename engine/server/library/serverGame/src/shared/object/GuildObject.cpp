@@ -7,6 +7,7 @@
 // ======================================================================
 
 #include "serverGame/FirstServerGame.h"
+#include "WaypointTravel.h"
 #include "serverGame/GuildObject.h"
 
 #include "UnicodeUtils.h"
@@ -1637,6 +1638,9 @@ void GuildObject::setGuildFaction(int guildId, uint32 guildFaction)
 			if (factionChange)
 			{
 				int const timeLeftGuildFaction = static_cast<int>(::time(nullptr));
+				// During cooldown the old faction ID is retained, but the guild is Neutral.
+				WaypointTravel::rememberFaction(*this, guildId, isCurrentlyNeutral ? 0 : static_cast<int>(gi->m_guildFaction),
+					static_cast<int>(guildFaction), timeLeftGuildFaction, false);
 
 				std::string oldNameSpec, newNameSpec;
 				GuildStringParser::buildNameSpec(guildId, gi->m_name, gi->m_guildElectionPreviousEndTime, gi->m_guildElectionNextEndTime, gi->m_guildFaction, gi->m_timeLeftGuildFaction, gi->m_guildGcwDefenderRegion, gi->m_timeJoinedGuildGcwDefenderRegion, gi->m_timeLeftGuildGcwDefenderRegion, oldNameSpec);

@@ -7,6 +7,7 @@
 // ======================================================================
 
 #include "serverGame/FirstServerGame.h"
+#include "WaypointTravel.h"
 #include "serverGame/CityObject.h"
 
 #include "serverGame/GameServer.h"
@@ -918,6 +919,9 @@ void CityObject::setCityFaction(int cityId, uint32 faction, bool notifyCitizens)
 		{
 			CityInfo updatedCi = iterCityInfo->second;
 			uint32 const oldFaction = updatedCi.getFaction();
+			if (oldFaction != faction || !notifyCitizens)
+				WaypointTravel::rememberFaction(*this, cityId, static_cast<int>(oldFaction),
+					static_cast<int>(faction), static_cast<int>(::time(nullptr)), !notifyCitizens);
 			updatedCi.setCityFaction(faction);
 			m_citiesInfo.set(cityId, updatedCi);
 
