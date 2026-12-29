@@ -23,6 +23,38 @@
 
 namespace
 {
+	bool hasGroundValue(TangibleObject const &mark)
+	{
+		int total = 0;
+		int space = 0;
+		mark.getObjVars().getItem("bounty.amount", total);
+		mark.getObjVars().getItem("bounty.space", space);
+		return total > space;
+	}
+
+	bool hasGroundContract(CreatureObject const &hunter, CreatureObject const &mark)
+	{
+		return hunter.hasBounty(mark) && hasGroundValue(mark) && hunter.hasBountyMissionForTarget(mark.getNetworkId());
+	}
+
+	// A ship engagement can leave a bounty TEF on the characters after landing.
+	bool hasGroundEnemyFlag(TangibleObject const &target, TangibleObject const &actor)
+	{
+		TangibleObject::PvpEnemies const &enemies = target.getPvpEnemies();
+		for (TangibleObject::PvpEnemies::const_iterator i = enemies.begin(); i != enemies.end(); ++i)
+		{
+			if ((*i).enemyId != actor.getNetworkId() || (*i).enemyFaction == PvpFactions::getDuelFactionId())
+				continue;
+			if ((*i).enemyFaction != PvpFactions::getBountyDuelFactionId())
+				return true;
+			CreatureObject const *a = actor.asCreatureObject();
+			CreatureObject const *b = target.asCreatureObject();
+			if (a && b && (hasGroundContract(*a, *b) || hasGroundContract(*b, *a)))
+				return true;
+		}
+		return false;
+	}
+
 	bool guildSquadOpponents(CreatureObject const &a, CreatureObject const &b)
 	{
 		if (&a == &b || !a.getGuildId() || a.getGuildId() != b.getGuildId())
@@ -123,7 +155,7 @@ bool PvpRuleSetNormal::canAttack(TangibleObject const &actor, TangibleObject con
 		return true;
 
 	// a bounty hunter can attack their target
-	if (actorIsPlayer && targetIsPlayer && creatureActor && creatureTarget && creatureActor->hasBounty(*creatureTarget) && creatureActor->hasBountyMissionForTarget(creatureTarget->getNetworkId()))
+	if (actorIsPlayer && targetIsPlayer && creatureActor && creatureTarget && hasGroundContract(*creatureActor, *creatureTarget))
 		return true;
 
 	if (targetIsPlayer && actorIsPlayer)
@@ -143,7 +175,7 @@ bool PvpRuleSetNormal::canAttack(TangibleObject const &actor, TangibleObject con
 	}
 
 	// anyone may attack someone with a PEF against them (unless they are unattackable)
-	if (PvpInternal::hasPersonalEnemyFlag(target, actor.getNetworkId()))
+	if (hasGroundEnemyFlag(target, actor))
 		return true;
 
 	// Bubble NPCs may have first attack against people they have a PEF against.
@@ -383,7 +415,7 @@ void PvpRuleSetNormal::getAttackRepercussions(TangibleObject const &actor, Tangi
 		// attacks between the bounty hunter and their target
 		// takes precedence over any other factional considerations
 		// and guild wars
-		if ((creatureActor->hasBounty(*creatureTarget) && creatureActor->hasBountyMissionForTarget(creatureTarget->getNetworkId())) || (creatureTarget->hasBounty(*creatureActor) && creatureTarget->hasBountyMissionForTarget(creatureActor->getNetworkId())))
+		if ((hasGroundContract(*creatureActor, *creatureTarget)) || (hasGroundContract(*creatureTarget, *creatureActor)))
 		{
 			// bounty PEF are applied to both parties as soon as one party attacks
 			actorRepercussions.push_back(PvpEnemy(target.getNetworkId(), PvpFactions::getBountyDuelFactionId(), -1));
@@ -488,7 +520,7 @@ void PvpRuleSetNormal::getHelpRepercussions(TangibleObject const &actor, Tangibl
 
 bool PvpRuleSetNormal::isEnemy(TangibleObject const &actor, TangibleObject const &target) const
 {
-	if (PvpInternal::hasPersonalEnemyFlag(target, actor.getNetworkId()))
+	if (hasGroundEnemyFlag(target, actor))
 		return true;
 
 	// until they actually start fighting, a bounty hunter's target should
@@ -497,7 +529,7 @@ bool PvpRuleSetNormal::isEnemy(TangibleObject const &actor, TangibleObject const
 	bool const targetIsPlayer = PvpInternal::isPlayer(target);
 	CreatureObject const *creatureActor = actor.asCreatureObject();
 	CreatureObject const *creatureTarget = target.asCreatureObject();
-	if (actorIsPlayer && targetIsPlayer && creatureActor && creatureTarget && creatureTarget->hasBounty(*creatureActor) && creatureTarget->hasBountyMissionForTarget(creatureActor->getNetworkId()))
+	if (actorIsPlayer && targetIsPlayer && creatureActor && creatureTarget && hasGroundContract(*creatureTarget, *creatureActor))
 		return true;
 
 	Pvp::FactionId targetFaction = PvpInternal::getAlignedFaction(target);
