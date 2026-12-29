@@ -128,6 +128,7 @@ namespace ScriptMethodsPvpNamespace
 	jint         JNICALL getGcwImperialScorePercentile(JNIEnv *env, jobject self, jstring gcwCategory);
 	jint         JNICALL getGcwGroupImperialScorePercentile(JNIEnv *env, jobject self, jstring gcwGroup);
 	jobject      JNICALL getGcwFactionalPresenceTableDictionary(JNIEnv * env, jobject self);
+	jint         JNICALL getGcwFactionBaseBonusPercent(JNIEnv *env, jobject self, jlong player);
 	jobject      JNICALL getGcwContributionTrackingTableDictionary(JNIEnv * env, jobject self, jlong player);
 	jobjectArray JNICALL getGcwDefenderRegions(JNIEnv *env, jobject self);
 	jobjectArray JNICALL getGcwDefenderRegionsCitiesImperial(JNIEnv *env, jobject self);
@@ -219,6 +220,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("getGcwImperialScorePercentile", "(Ljava/lang/String;)I", getGcwImperialScorePercentile),
 	JF("getGcwGroupImperialScorePercentile", "(Ljava/lang/String;)I", getGcwGroupImperialScorePercentile),
 	JF("getGcwFactionalPresenceTableDictionary", "()Lscript/dictionary;", getGcwFactionalPresenceTableDictionary),
+	JF("_getGcwFactionBaseBonusPercent", "(J)I", getGcwFactionBaseBonusPercent),
 	JF("_getGcwContributionTrackingTableDictionary", "(J)Lscript/dictionary;", getGcwContributionTrackingTableDictionary),
 	JF("_getGcwDefenderRegions", "()[Ljava/lang/String;", getGcwDefenderRegions),
 	JF("_getGcwDefenderRegionsCitiesImperial", "()[Ljava/lang/String;", getGcwDefenderRegionsCitiesImperial),
@@ -1776,6 +1778,19 @@ jobject JNICALL ScriptMethodsPvpNamespace::getGcwFactionalPresenceTableDictionar
 	JavaDictionaryPtr dictionary;
 	JavaLibrary::instance()->convert(*scriptParams, dictionary);
 	return dictionary->getReturnValue();
+}
+
+// ----------------------------------------------------------------------
+
+jint JNICALL ScriptMethodsPvpNamespace::getGcwFactionBaseBonusPercent(JNIEnv *env, jobject self, jlong player)
+{
+	UNREF(self);
+
+	CreatureObject const * creature = 0;
+	if (!JavaLibrary::getObject(player, creature))
+		return 0;
+
+	return static_cast<jint>(Pvp::getGcwFactionBaseBonusPercent(*creature));
 }
 
 // ----------------------------------------------------------------------
