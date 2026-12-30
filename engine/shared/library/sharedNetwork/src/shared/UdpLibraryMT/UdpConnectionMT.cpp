@@ -278,6 +278,15 @@ UdpIpAddress UdpConnectionMT::GetDestinationIp() const
 
 // ----------------------------------------------------------------------
 
+#if defined(SWG_DATAGRAM_DRIVER)
+SwgDatagramDriver::Result UdpConnectionMT::TakeLogin(SwgDatagramDriver::Login& login, bool suppliedCredentials) const
+{
+    Guard lock(UdpLibraryMT::getMutex());
+    if (!m_udpConnection) return SwgDatagramDriver::Denied;
+    return m_udpConnection->TakeLogin(login, suppliedCredentials);
+}
+#endif
+
 int UdpConnectionMT::GetDestinationPort() const
 {
 	Guard lock(UdpLibraryMT::getMutex());

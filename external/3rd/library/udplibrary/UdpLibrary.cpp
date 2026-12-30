@@ -168,6 +168,9 @@ char *UdpIpAddress::GetAddress(char *buffer) const
 	/////////////////////////////////////////////////////////////////////////////////////////////////////
 UdpManager::Params::Params()
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+    udpDriver = 0;
+#endif
 	handler = nullptr;
 	outgoingBufferSize = 64 * 1024;
 	incomingBufferSize = 64 * 1024;
@@ -257,6 +260,14 @@ UdpManager::UdpManager(const UdpManager::Params *params)
 
 	mRefCount = 1;
 	mParams = *params;
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        mParams.allowPortRemapping = false;
+        mParams.allowAddressRemapping = false;
+        mParams.portRange = 0;
+    }
+#endif
 	mParams.maxRawPacketSize = udpMin(mParams.maxRawPacketSize, (int)cHardMaxRawPacketSize);
 	if (mParams.maxDataHoldSize == -1)
 	{
@@ -403,6 +414,9 @@ UdpManager::~UdpManager()
 		mDisconnectPendingList = next;
 	}
 
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver) mParams.udpDriver->SocketClose();
+#endif
 	CloseSocket();
 
 	TerminateOperatingSystem();
@@ -429,6 +443,15 @@ void UdpManager::CreateAndBindSocket(int usePort)
 {
 	CloseSocket();
 	mErrorCondition = cErrorConditionNone;
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        if (!mParams.udpDriver->SocketOpen(usePort, mParams.incomingBufferSize, mParams.outgoingBufferSize,
+                                           mParams.bindIpAddress))
+            mErrorCondition = cErrorConditionCouldNotBindSocket;
+        return;
+    }
+#endif
 	mUdpSocket = socket(PF_INET, SOCK_DGRAM, 0);
 	if (mUdpSocket != INVALID_SOCKET)
 	{
@@ -783,6 +806,14 @@ void UdpManager::DumpPacketHistory(const char *filename) const
 
 UdpIpAddress UdpManager::GetLocalIp() const
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        UdpIpAddress ip;
+        mParams.udpDriver->SocketGetLocalIp(&ip);
+        return ip;
+    }
+#endif
 	struct sockaddr_in addr_self;
 	memset(&addr_self, 0, sizeof(addr_self));
 	socklen_t len = sizeof(addr_self);
@@ -792,6 +823,9 @@ UdpIpAddress UdpManager::GetLocalIp() const
 
 int UdpManager::GetLocalPort() const
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver) return mParams.udpDriver->SocketGetLocalPort();
+#endif
 	struct sockaddr_in addr_self;
 	memset(&addr_self, 0, sizeof(addr_self));
 	socklen_t len = sizeof(addr_self);
@@ -807,7 +841,21 @@ UdpManager::PacketHistoryEntry *UdpManager::ActualReceive()
 	struct sockaddr_in addr_from;
 	socklen_t sf = sizeof(addr_from);
 	int pos = mPacketHistoryPosition;
-	int res = recvfrom(mUdpSocket, (char *)mPacketHistory[pos]->mBuffer, mParams.maxRawPacketSize, 0, (struct sockaddr *)&addr_from, &sf);
+    int res;
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        if (mErrorCondition != cErrorConditionNone) return 0;
+        UdpIpAddress ip;
+        int port = 0;
+        res = mParams.udpDriver->SocketReceive((char *)mPacketHistory[pos]->mBuffer, mParams.maxRawPacketSize, &ip, &port);
+        if (res <= 0 || res > mParams.maxRawPacketSize || port <= 0 || port > 65535) return 0;
+        addr_from.sin_addr.s_addr = ip.GetAddress();
+        addr_from.sin_port = htons((ushort)port);
+    }
+    else
+#endif
+        res = recvfrom(mUdpSocket, (char *)mPacketHistory[pos]->mBuffer, mParams.maxRawPacketSize, 0, (struct sockaddr *)&addr_from, &sf);
 
 	if (res != SOCKET_ERROR)
 	{
@@ -863,6 +911,9 @@ UdpManager::PacketHistoryEntry *UdpManager::ActualReceive()
 
 void UdpManager::ProcessIcmpErrors()
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver) return;
+#endif
 #if defined(WIN32)
 		// nothing needed for WIN32, it handles these errors inline with standard packets
 #elif defined(sparc)
@@ -955,8 +1006,19 @@ void UdpManager::ActualSend(const uchar *data, int dataLen, UdpIpAddress ip, int
 
 void UdpManager::ActualSendHelper(const uchar *data, int dataLen, UdpIpAddress ip, int port)
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver && mErrorCondition != cErrorConditionNone) return;
+#endif
 	if (mParams.simulateOutgoingLossPercent > 0 && ((rand() % 100) < mParams.simulateOutgoingLossPercent))
 		return;
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        if (!mParams.udpDriver->SocketSend((const char *)data, dataLen, &ip, port))
+            ++mManagerStats.socketOverflowErrors;
+        return;
+    }
+#endif
 	struct sockaddr_in addr_dest;
 	addr_dest.sin_family = PF_INET;
 	addr_dest.sin_addr.s_addr = ip.GetAddress();
@@ -987,6 +1049,14 @@ void UdpManager::SendPortAlive(UdpIpAddress ip, int port)
 	uchar buf[2];
 	buf[0] = 0;
 	buf[1] = UdpConnection::cUdpPacketPortAlive;
+#if defined(SWG_DATAGRAM_DRIVER)
+    if (mParams.udpDriver)
+    {
+        if (mErrorCondition != cErrorConditionNone) return;
+        mParams.udpDriver->SocketSendPortAlive((const char *)buf, 2, &ip, port);
+        return;
+    }
+#endif
 
 #if defined(WIN32)
 	int val = 5;

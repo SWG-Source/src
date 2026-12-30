@@ -19,6 +19,8 @@ struct Admission {
     bool failed = false, closing = false, finished = false;
     bool initiator = false;
     std::atomic<bool> admitted{false};
+    SwgDatagramDriver::Login identity{};
+    bool claimed = false;
 
     static QUIC_STATUS QUIC_API receive(HQUIC, void* context, QUIC_STREAM_EVENT* event) {
         auto& self = *static_cast<Admission*>(context);
@@ -148,6 +150,12 @@ struct Admission {
         post("redeem", other + ticket, 403);
         auto identity = post("redeem", challenge + ticket, 200);
         check(identity == "1603943322 alice", "wrong test account");
+        // Keep the authenticated fixture result on this connection alone.
+        auto split = identity.find(' ');
+        this->identity.stationId = unsigned(std::stoul(identity.substr(0, split)));
+        auto login = identity.substr(split + 1);
+        check(login.size() < sizeof(this->identity.name), "login too long");
+        std::memcpy(this->identity.name, login.c_str(), login.size() + 1);
         post("redeem", challenge + ticket, 403);
         admitted = true;
         send(last, "Y", QUIC_SEND_FLAG_FIN);

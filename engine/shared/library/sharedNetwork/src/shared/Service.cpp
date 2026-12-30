@@ -70,6 +70,9 @@ m_tcpServer(0)
 	if(! setup.useTcp)
 	{
 		UdpManagerMT::Params p;
+#if defined(SWG_DATAGRAM_DRIVER)
+        p.udpDriver = setup.loginDriver;
+#endif
 		p.handler = m_managerHandler ? m_managerHandler->getManagerHandler() : 0;
 		p.crcBytes = setup.crcBytes;
 		p.hashTableSize = setup.hashTableSize;

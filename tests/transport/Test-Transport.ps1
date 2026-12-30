@@ -6,8 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false # inspect intentional handshake failures below
-$u = (Resolve-Path "$PSScriptRoot/../../external/3rd/library/soePlatform/ChatAPI/utils/UdpLibrary").Path
-$v = (Resolve-Path "$Win64Root/src/external/3rd/library/soePlatform/ChatAPI2/ChatAPI/utils/UdpLibrary").Path
+$u = (Resolve-Path "$PSScriptRoot/../../external/3rd/library/udplibrary").Path
+$v = (Resolve-Path "$Win64Root/src/external/3rd/library/udplibrary").Path
 $d = $PSScriptRoot
 $vs = (Resolve-Path $VcVars).Path
 
@@ -60,12 +60,12 @@ try {
     tar.exe -xf client.zip build/native/include build/native/bin/x64/msquic.dll build/native/lib/x64/msquic.lib
     if ($LASTEXITCODE) {throw 'Package extraction failed'}
     Copy-Item build/native/include/msquic.h .
-    # Keep vendor sources intact. The VS 18 optimizer raised C1001 on these legacy sources.
-    $files=(Get-ChildItem "$v/*.cpp" | Where-Object Name -ne UdpDriverLinux.cpp | ForEach-Object {'"'+$_.FullName+'"'}) -join ' '
-    cmd.exe /c "call `"$vs`" >nul && cl /nologo /EHsc /Od /std:c++17 /DWIN32 /DNDEBUG /FIstdio.h /Ibuild/native/include /I`"$v`" `"$d/Probe.cpp`" $files /Fe:probe.exe /link build/native/lib/x64/msquic.lib ws2_32.lib winmm.lib" | Select-String 'error|warning'
+    # Compile the same UdpLibrary.cpp used by the client and server projects.
+    $files = '"' + (Join-Path $v "UdpLibrary.cpp") + '"'
+    cmd.exe /c "call `"$vs`" >nul && cl /nologo /EHsc /Od /std:c++17 /DWIN32 /DNDEBUG /DSWG_DATAGRAM_DRIVER /FIstdio.h /Ibuild/native/include /I`"$v`" `"$d/Probe.cpp`" $files /Fe:probe.exe /link build/native/lib/x64/msquic.lib ws2_32.lib winmm.lib" | Select-String 'error|warning'
     if ($LASTEXITCODE) {throw 'Win64 build failed'}
     Copy-Item build/native/bin/x64/msquic.dll . -Force
-    docker run --rm --network none -v "${u}:/udp:ro" -v "${d}:/src:ro" -v "${PWD}:/work" -w /work gcc:14 bash -ec 'dpkg-deb -x linux.deb .; dpkg-deb -x numa.deb .; g++ -std=c++17 -Wno-write-strings -pthread -DNDEBUG -I. -I/udp /src/Probe.cpp /udp/*.cpp usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5 -Wl,-rpath-link,usr/lib/x86_64-linux-gnu -lcurl -o probe'
+    docker run --rm --network none -v "${u}:/udp:ro" -v "${d}:/src:ro" -v "${PWD}:/work" -w /work gcc:14 bash -ec 'dpkg-deb -x linux.deb .; dpkg-deb -x numa.deb .; g++ -std=c++17 -Wno-write-strings -pthread -DNDEBUG -DSWG_DATAGRAM_DRIVER -I. -I/udp /src/Probe.cpp /udp/UdpLibrary.cpp usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5 -Wl,-rpath-link,usr/lib/x86_64-linux-gnu -lcurl -o probe'
     if ($LASTEXITCODE) {throw 'Linux build failed'}
     if ($BuildOnly) { return }
     Invoke-TransportPair -Protocol legacy

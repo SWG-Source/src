@@ -80,6 +80,10 @@
 //-----------------------------------------------------------------------
 
 namespace LoginServerNamespace {
+#if defined(SWG_DATAGRAM_DRIVER)
+    SwgDatagramDriver *loginDriver = nullptr;
+    bool loginListenerCreated = false;
+#endif
     struct ConnectionServerEntryLessThan
             : public std::binary_function<LoginServer::ConnectionServerEntry, LoginServer::ConnectionServerEntry, bool> {
         bool operator()(const LoginServer::ConnectionServerEntry &x, const LoginServer::ConnectionServerEntry &y) const;
@@ -124,6 +128,17 @@ ConnectionServerEntryLessThan::operator()(const LoginServer::ConnectionServerEnt
 
 //-----------------------------------------------------------------------
 
+#if defined(SWG_DATAGRAM_DRIVER)
+bool LoginServer::requiresTransportLogin() {
+    return loginDriver != nullptr;
+}
+
+void LoginServer::installLoginDriver(SwgDatagramDriver& driver) {
+    FATAL(loginListenerCreated || loginDriver, ("Install the login driver once before LoginServer startup"));
+    loginDriver = &driver;
+}
+#endif
+
 LoginServer::LoginServer()
         : Singleton<LoginServer>(), MessageDispatch::Receiver(), done(false), m_centralService(nullptr),
           clientService(0), pingService(0), keyServer(0), m_clientMap(), m_clusterList(), m_validatedClientMap(),
@@ -136,7 +151,19 @@ LoginServer::LoginServer()
     setup.compress = ConfigLoginServer::getCompressClientNetworkTraffic();
     setup.useTcp = false;
 
+#if defined(SWG_DATAGRAM_DRIVER)
+    loginListenerCreated = true;
+    if (loginDriver) {
+        char const *external = ConfigLoginServer::getExternalAuthUrl();
+        FATAL(ConfigLoginServer::getValidateStationKey() || (external && *external),
+              ("Login driver cannot run with another login provider"));
+        setup.loginDriver = loginDriver;
+    }
+#endif
     clientService = new Service(ConnectionAllocator<ClientConnection>(), setup);
+#if defined(SWG_DATAGRAM_DRIVER)
+    setup.loginDriver = nullptr; // The ping and internal listeners are separate.
+#endif
     setup.compress = false;
 
     setup.port = ConfigLoginServer::getPingServicePort();

@@ -17,7 +17,7 @@
 #include <vector>
 #include "UdpLibrary.h"
 
-using namespace UdpLibrary;
+
 using namespace std::chrono_literals;
 using ClockType = std::chrono::steady_clock;
 constexpr int limit = 496, innerPort = 44455;
@@ -38,8 +38,8 @@ static void requireStatus(QUIC_STATUS s, const char* stage) {
 
 // Only the outer connections own real sockets. The manager thread owns routing
 // and reclamation. Each QUIC callback has a stable slot until ConnectionClose.
-// Platform helpers supply clock, address conversion and sleep.
-class Tunnel final : public UdpPlatformDriver {
+// Only the probe build opts the game library into the new driver hook.
+class Tunnel final : public SwgDatagramDriver {
     struct Frame {
         QUIC_BUFFER buffer;
         uint8_t bytes[limit];
@@ -75,7 +75,7 @@ class Tunnel final : public UdpPlatformDriver {
     unsigned cursor = 0;
     bool accepting = false;
     bool authenticate = false;
-    UdpPlatformAddress loopback;
+    UdpIpAddress loopback;
     int localPort = 0;
 
     static QUIC_STATUS QUIC_API onConnection(HQUIC, void* context, QUIC_CONNECTION_EVENT* event) {
@@ -181,7 +181,7 @@ public:
         accepting = server;
         authenticate = std::strcmp(protocol, "swg-admission-v1") == 0;
         localPort = server ? innerPort : innerPort + 1;
-        loopback.SetAddress("127.0.0.1");
+        loopback = UdpMisc::GetHostByName("127.0.0.1");
         requireStatus(MsQuicOpen2(&api), "open");
         requireStatus(api->RegistrationOpen(nullptr, &registration), "registration");
         QUIC_BUFFER alpn{uint32_t(std::strlen(protocol)), (uint8_t*)protocol};
@@ -242,6 +242,17 @@ public:
         return true;
     }
 
+    bool requiresLogin() const { return authenticate; }
+    bool TakeLogin(UdpIpAddress ip, int port, Login& out) override {
+        if (!accepting || !authenticate || !(ip == loopback)) return false;
+        auto& p = peers.front();
+        if (!p.ready() || p.route != port || !p.admission || !p.admission->admitted || p.admission->claimed)
+            return false;
+        p.admission->claimed = true;
+        out = p.admission->identity;
+        return true;
+    }
+
     bool ready() const {
         for (auto& p : peers) if (p.ready()) return true;
         return false;
@@ -265,8 +276,8 @@ public:
     bool SocketOpen(int port, int, int, const char*) override { return ready() && (!port || port == localPort); }
     void SocketClose() override {}
     int SocketGetLocalPort() override { return localPort; }
-    bool SocketGetLocalIp(UdpPlatformAddress* ip) override { *ip = loopback; return true; }
-    int SocketReceive(char* out, int size, UdpPlatformAddress* ip, int* port) override {
+    bool SocketGetLocalIp(UdpIpAddress* ip) override { *ip = loopback; return true; }
+    int SocketReceive(char* out, int size, UdpIpAddress* ip, int* port) override {
         for (unsigned i = 0; i < slots; ++i) {
             auto& p = peers[cursor++ % slots];
             if (!p.ready()) continue;
@@ -282,7 +293,7 @@ public:
         }
         return -1;
     }
-    bool SocketSend(const char* data, int size, const UdpPlatformAddress* ip, int port) override {
+    bool SocketSend(const char* data, int size, const UdpIpAddress* ip, int port) override {
         if (!data || !ip || !(*ip == loopback) || size <= 0 || size > limit) return false;
         Peer* target = nullptr;
         for (auto& p : peers) {
@@ -304,7 +315,7 @@ public:
         ++sent;
         return true;
     }
-    void SocketSendPortAlive(const char* bytes, int size, const UdpPlatformAddress* ip, int port) override {
+    void SocketSendPortAlive(const char* bytes, int size, const UdpIpAddress* ip, int port) override {
         SocketSend(bytes, size, ip, port);
     }
 };
@@ -314,7 +325,8 @@ struct Echo : UdpManagerHandler, UdpConnectionHandler {
     bool server;
     unsigned received = 0;
     std::vector<uint8_t> expected;
-    explicit Echo(bool listen) : server(listen) {}
+    Tunnel* driver;
+    Echo(bool listen, Tunnel* tunnel) : server(listen), driver(tunnel) {}
     ~Echo() {
         if (connection) {
             connection->SetHandler(nullptr);
@@ -323,11 +335,22 @@ struct Echo : UdpManagerHandler, UdpConnectionHandler {
     }
     void OnConnectRequest(UdpConnection* c) override {
         if (!server || connection) return;
+        SwgDatagramDriver::Login login{};
+        if (driver && driver->requiresLogin()) {
+            check(c->TakeLogin(login, true) == SwgDatagramDriver::Denied, "client credentials accepted");
+            check(c->TakeLogin(login, false) == SwgDatagramDriver::Verified, "identity unavailable");
+            check(login.stationId == 1603943322 && std::string(login.name) == "alice", "wrong inner identity");
+            check(c->TakeLogin(login, false) == SwgDatagramDriver::Denied, "inner identity replay");
+            std::puts("PASS game connection claimed the verified identity exactly once");
+        } else {
+            auto expected = driver ? SwgDatagramDriver::Denied : SwgDatagramDriver::Legacy;
+            check(c->TakeLogin(login, false) == expected, "transport login state");
+        }
         c->AddRef();
         connection = c;
         c->SetHandler(this);
     }
-    void OnRoutePacket(UdpConnection* c, const udp_uchar* data, int size) override {
+    void OnRoutePacket(UdpConnection* c, const uchar* data, int size) override {
         if (server) {
             check(c->Send(data[0] == 12 ? cUdpChannelUnreliableUnbuffered : cUdpChannelReliable1, data, size), "echo rejected");
             if (received >= 5) c->FlushChannels();
@@ -341,8 +364,8 @@ struct Echo : UdpManagerHandler, UdpConnectionHandler {
 // Check the special port-alive driver path with a synthetic two-byte marker
 // before starting the inner protocol. Never dispatch the marker to UdpManager.
 static void checkAlive(Tunnel& driver, bool server) {
-    UdpPlatformAddress ip;
-    ip.SetAddress("127.0.0.1");
+    UdpIpAddress ip;
+    ip = UdpMisc::GetHostByName("127.0.0.1");
     const char marker[] = {'Q', 'T'};
     int port = 0;
     char reply[limit];
@@ -361,8 +384,8 @@ static void checkAlive(Tunnel& driver, bool server) {
 }
 
 static void exercise(Tunnel* driver, bool server, int portNumber) {
-    Echo handler(server);
-    UdpParams params;
+    Echo handler(server, driver);
+    UdpManager::Params params;
     params.udpDriver = driver; // nullptr exercises the unmodified platform driver.
     params.handler = &handler;
     params.port = driver ? driver->SocketGetLocalPort() : (server ? portNumber : 0);
@@ -370,8 +393,8 @@ static void exercise(Tunnel* driver, bool server, int portNumber) {
     params.maxConnections = 1;
     params.maxRawPacketSize = limit;
     params.allowPortRemapping = false;
-    UdpPlatformAddress ip;
-    ip.SetAddress("127.0.0.1");
+    UdpIpAddress ip;
+    ip = UdpMisc::GetHostByName("127.0.0.1");
     char buf[limit+1]{};
     int port = 0;
     if (driver && !server) {
@@ -438,7 +461,7 @@ struct Release {
 using Manager = std::unique_ptr<UdpManager, Release>;
 
 static Manager makeManager(Tunnel& driver, UdpManagerHandler* handler) {
-    UdpParams params;
+    UdpManager::Params params;
     params.udpDriver = &driver;
     params.handler = handler;
     params.port = driver.SocketGetLocalPort();
@@ -462,7 +485,7 @@ struct Server : UdpManagerHandler, UdpConnectionHandler {
         c->SetHandler(this);
         ++accepted;
     }
-    void OnRoutePacket(UdpConnection* c, const udp_uchar* data, int size) override {
+    void OnRoutePacket(UdpConnection* c, const uchar* data, int size) override {
         check(size >= 2 && active.size() == count, "expected three live peers");
         int route = c->GetDestinationPort();
         check(labels.emplace(route, data[0]).first->second == data[0], "peer identity changed");
@@ -502,8 +525,8 @@ static void serve(Tunnel& driver) {
             }
         }
         if (!checkedStale && server.stale && server.active.size() == count) {
-            UdpPlatformAddress ip;
-            ip.SetAddress("127.0.0.1");
+            UdpIpAddress ip;
+            ip = UdpMisc::GetHostByName("127.0.0.1");
             check(!driver.SocketSend("stale", 5, &ip, server.stale), "old route reachable");
             checkedStale = true;
         }
@@ -542,7 +565,7 @@ struct Client : UdpConnectionHandler {
         check(connection->Send(cUdpChannelReliable1, expected.data(), int(expected.size())), "client send failed");
         connection->FlushChannels();
     }
-    void OnRoutePacket(UdpConnection*, const udp_uchar* data, int size) override {
+    void OnRoutePacket(UdpConnection*, const uchar* data, int size) override {
         if (size == 1 && data[0] == retired) {
             check((label == 2 || label == 3) && !notified, "unexpected retirement");
             notified = true;

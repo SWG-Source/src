@@ -18,6 +18,9 @@
 
 #include "serverKeyShare/KeyShare.h"
 
+#if defined(SWG_DATAGRAM_DRIVER)
+class SwgDatagramDriver;
+#endif
 class CentralServerConnection;
 class ClientConnection;
 class CMonitorAPI;
@@ -37,6 +40,11 @@ class LoginServer : public Singleton<LoginServer>, public MessageDispatch::Recei
 {
 public:
 
+#if defined(SWG_DATAGRAM_DRIVER)
+    // Startup only. The process owner must keep the driver alive through network shutdown.
+    static void installLoginDriver(SwgDatagramDriver& driver);
+    static bool requiresTransportLogin();
+#endif
 	~LoginServer ();
 	int                      addClient           (ClientConnection & client);
 	ClientConnection*        getValidatedClient  (const StationId& suid);

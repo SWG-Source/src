@@ -28,19 +28,27 @@ The operator provisions a trusted profile with the server identity, HTTPS accoun
 
 ## Verified integration points
 
-Inspected Win64 `feature/vs2026-win64` at 320e35f52 and server `feature/account-time-phase1` at 9f88b1de. Client paths below are relative to its src directory.
+Win64 `feature/vs2026-win64` and server `feature/account-time-phase1` both link external/3rd/library/udplibrary/UdpLibrary.cpp. The client project is udplibrary.vcxproj and the Linux dependency is the udplibrary target in sharedNetwork/src/CMakeLists.txt. Client paths below are relative to its src directory. The earlier ChatAPI experiment used a different UDP implementation.
 
 | Source | Role |
 | --- | --- |
 | clientGame/GameNetwork.cpp 338–352 | Both game connections set useTcp=false. Select secure mode only for these client connections. |
 | sharedNetwork/Connection.cpp 198–235 and Service.cpp 70–144 | Outbound and listening paths construct UdpManagerMT parameters. Propagate an explicit transport selector in NetworkSetupData. Default to the existing driver. |
 | sharedNetwork/UdpLibraryMT/UdpManagerMT.cpp 21 | Forwards parameters to UdpManager. Retain the injected driver's owner until the manager and callbacks are finished. |
-| UdpLibrary/UdpManager.h 495–500 and UdpManager.cpp 117–123, 235–239, 827, 908, 921 | Both trees support a caller-owned Params::udpDriver and route SocketReceive, SocketSend and SocketSendPortAlive through it. Client vendor path contains ChatAPI2/ChatAPI, server uses ChatAPI. |
+| udplibrary/UdpLibrary.hpp and UdpLibrary.cpp | The game uses direct socket I/O by default. SWG_DATAGRAM_DRIVER adds a caller-owned driver to UdpManager::Params. It handles binding, local endpoint queries, sends, receives and port-alive packets. The injected path skips raw ICMP and disables address remapping. |
 | LoginServer/LoginServer.cpp and ConnectionServer/ConnectionServer.cpp | Select only the public client services. Leave CentralServer, database and management connections alone. |
 | CuiLoginManager.cpp 319 and CuiLoginManagerClusterPing | Cluster ping uses a separate UdpSock. Disable raw probes for secure profiles initially. Use authenticated latency measurements when connected. |
 | SwgCuiLoginScreen.cpp 103, 155–165 and LoginConnection.cpp 64–75 | Reuse the progress screen. Avoid sessionId, credential logging, password textboxes and the username suppression heuristic. |
 | LoginServer/ClientConnection.cpp 157–263 and AccountTimeApi.cpp 154 | Existing path derives Station ID from the name and can skip resolution under external auth. Dispatch secure admission before this path. |
 | LoginServer.cpp 1283–1288, GameNetwork.cpp 615, ConnectionServerConnection.cpp 67, ConnectionServer/ClientConnection.cpp 272 | Existing LoginClientToken → ClientIdMsg handoff. Require separate authorization on the second connection and cross-check the identity before accepting the token. |
+
+### Current native integration status
+
+The optional C++ entry points are compiled with SWG_DATAGRAM_DRIVER. Define it consistently across a clean build of every dependent target because it changes the layout of UdpManager::Params and NetworkSetupData. Default builds have no dependency on MsQuic. The define alone leaves normal login unchanged.
+
+- Win64 GameNetwork::connectAuthenticatedLoginServer takes an already admitted driver, clears saved in-memory credential fields and preserves the version handshake with empty identity fields. The normal connectLoginServer path retains existing authentication.
+- LoginServer::installLoginDriver accepts a listener driver before singleton construction. Only the public player service receives it. The MT wrapper takes a verified identity under the UDP lock. The driver must perform prior authorization outside that lock. Once selected, missing admission or client-supplied credentials cause disconnect. Admin names remain blocked. The normal onValidateClient routine handles token issuance and avatar enumeration.
+- Neither entry point has a production caller yet. The Keycloak and QUIC implementation in tests is fixture-only. Before activation, supply a lifetime-managed runtime adapter, connect browser login to the Win64 UI and server startup, and secure the subsequent galaxy connection. Do not set authenticationMode=required on a live server in anticipation of those changes.
 
 ### Transport implementation boundary
 

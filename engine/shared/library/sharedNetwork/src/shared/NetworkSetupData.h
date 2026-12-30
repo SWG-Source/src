@@ -7,8 +7,16 @@
 
 //-----------------------------------------------------------------------
 
+#if defined(SWG_DATAGRAM_DRIVER)
+class SwgDatagramDriver;
+#endif
+
 class NetworkSetupData
 {
+#if defined(SWG_DATAGRAM_DRIVER)
+public:
+    SwgDatagramDriver *loginDriver = nullptr;
+#endif
 public:
 	NetworkSetupData();
 	virtual ~NetworkSetupData();

@@ -42,6 +42,9 @@ public:
 	unsigned long ServerSyncStampLong() const;
 	UdpIpAddress GetDestinationIp() const;
 	int GetDestinationPort() const;
+#if defined(SWG_DATAGRAM_DRIVER)
+    SwgDatagramDriver::Result TakeLogin(SwgDatagramDriver::Login& login, bool suppliedCredentials) const;
+#endif
 	void GetChannelStatus(UdpChannel channel, UdpConnection::ChannelStatus *channelStatus) const;
 	int LastReceive() const;
 	int LastSend() const;

@@ -107,6 +107,28 @@ class UdpIpAddress
 		unsigned int mIp;
 };
 
+#if defined(SWG_DATAGRAM_DRIVER)
+// Preconnected transport. The caller owns the driver until the manager is
+// released. A configured driver never falls back to a platform UDP socket.
+class SwgDatagramDriver
+{
+public:
+    virtual ~SwgDatagramDriver() {}
+    // Only the server driver can supply this. Consume once, without blocking
+    // or calling the account service under the UDP library lock.
+    struct Login { unsigned int stationId; char name[16]; };
+    enum Result { Legacy, Denied, Verified };
+    virtual bool TakeLogin(UdpIpAddress, int, Login&) { return false; }
+    virtual bool SocketOpen(int, int, int, const char*) = 0;
+    virtual void SocketClose() = 0;
+    virtual int SocketGetLocalPort() = 0;
+    virtual bool SocketGetLocalIp(UdpIpAddress*) = 0;
+    virtual int SocketReceive(char*, int, UdpIpAddress*, int*) = 0;
+    virtual bool SocketSend(const char*, int, const UdpIpAddress*, int) = 0;
+    virtual void SocketSendPortAlive(const char*, int, const UdpIpAddress*, int) = 0;
+};
+#endif
+
 class UdpMisc
 {
 		////////////////////////////////////////////////////////////////////////////////////////////
@@ -478,6 +500,9 @@ class UdpManager
 					// if a handler is specified, the callback function is ignored, even if specified.
 					// default = nullptr (not used)
 			UdpManagerHandler *handler;
+#if defined(SWG_DATAGRAM_DRIVER)
+            SwgDatagramDriver *udpDriver;
+#endif
 
 					// this is the maximum number of connections that can be established by this manager, any incoming/outgoing connections
 					// over this limit will be refused.  On the client side, this typically only needs to be set to 1, though there
@@ -842,6 +867,9 @@ class UdpManager
 
 		void SetHandler(UdpManagerHandler *handler);
 		UdpManagerHandler *GetHandler() const;
+#if defined(SWG_DATAGRAM_DRIVER)
+        SwgDatagramDriver *GetDatagramDriver() const { return mParams.udpDriver; }
+#endif
 		void SetPassThroughData(void *passThroughData);
 		void *GetPassThroughData() const;
 		ErrorCondition GetErrorCondition() const;
@@ -1151,6 +1179,18 @@ class UdpConnection : public PriorityQueueMember, public AddressHashTableMember,
 			// returns the UdpManager object that is managing this connection
 			// will return nullptr if the connection has been disconnected for some reason (because disconnecting severes the link to UdpManager)
 		UdpManager *GetUdpManager() const;
+#if defined(SWG_DATAGRAM_DRIVER)
+        SwgDatagramDriver::Result TakeLogin(SwgDatagramDriver::Login& login, bool suppliedCredentials) const
+        {
+            if (!mUdpManager) return SwgDatagramDriver::Denied;
+            SwgDatagramDriver *driver = mUdpManager->GetDatagramDriver();
+            if (!driver) return SwgDatagramDriver::Legacy;
+            if (suppliedCredentials || GetStatus() != cStatusConnected ||
+                !driver->TakeLogin(GetDestinationIp(), GetDestinationPort(), login))
+                return SwgDatagramDriver::Denied;
+            return SwgDatagramDriver::Verified;
+        }
+#endif
 
 			// returns the 32-bit encryption-code that was negotiated as part of the connection-establishment process.
 			// this is a randomly generated number that both the client and the server have in common.  It is exposed

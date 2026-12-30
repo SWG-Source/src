@@ -1,6 +1,6 @@
 # Phase 2A • Win64 to Linux transport probe
 
-This is a standalone experiment for the [secure transport design](../../docs/secure-win64-transport.md). It builds the actual UdpLibrary sources in the two checkouts. No production build files, accounts, game services or server settings are involved.
+This is a standalone experiment for the [secure transport design](../../docs/secure-win64-transport.md). It compiles external/3rd/library/udplibrary/UdpLibrary.cpp in both checkouts with SWG_DATAGRAM_DRIVER. Both branches must contain the matching driver interface. No production build files, accounts, game services or server settings are involved.
 
 ## Reproduce
 
@@ -34,12 +34,12 @@ The probe assigns monotonically increasing synthetic ports 44456 through 65535 o
 
 ## Local observations
 
-On 2026-12-29 with Win64 320e35f52 and Linux server 88214988, the original five cases passed. The subsequent six-case run also passed with the shared listener. Representative 32-byte round trips including game-library polling and OS scheduling:
+The earlier probe used ChatAPI sources, which are separate from the game library. The corrected run on 2026-12-29 used the game-linked sources and passed all six cases. Representative 32-byte round trips including game-library polling and OS scheduling:
 
 | Mode | Buffered median (5) | Explicit flush median (4) |
 | --- | ---: | ---: |
-| Stock UDP | 123.2 ms | 31.0 ms |
-| QUIC DATAGRAM | 124.2 ms | 31.0 ms |
+| Stock UDP | 124.3 ms | 31.0 ms |
+| QUIC DATAGRAM | 124.3 ms | 31.0 ms |
 
 The tunnel sent full 496-byte frames both ways. The common buffering delay is worth accounting for when measuring login. These small samples do not quantify transport overhead. The loop calls GiveTime and sleeps for 1 ms, which may take longer on Windows. No production timing settings changed.
 
@@ -47,7 +47,7 @@ The tunnel sent full 496-byte frames both ways. The common buffering delay is wo
 
 Use -BuildOnly to produce both executables without running the six standalone cases. In the adjacent swg-accounts checkout, run tests/Identity.ps1 -TransportBuild with the printed temporary directory. See the account README for test requirements. The disposable listener accepts only swg-admission-v1, with a single connection and one reliable, server-initiated stream. The control exchange uses a 64-character challenge, a 64-character one-use ticket and a one-byte success response. The server obtains its challenge and verified identity over a separate loopback connection to the test API.
 
-Both drivers reject early sends and discard incoming game datagrams until admitted. The test requires an exact match for its synthetic account, rejects another challenge and a replay, then runs the same 12-message exchange. The client and listener execute under the identity harness. Do not use this fixture protocol with real accounts. It does not carry a production LoginClientToken or implement character selection.
+Both drivers reject early sends and discard incoming game datagrams until admitted. The test requires an exact match for its synthetic account, rejects another challenge and a replay, then exercises UdpConnection::TakeLogin. It rejects a supplied credential, accepts the verified fixture once, rejects a second claim and completes the same 12-message exchange. The client and listener execute under the identity harness. Do not use this fixture protocol with real accounts. It does not carry a production LoginClientToken or implement character selection.
 
 ## Before game integration
 

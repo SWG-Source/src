@@ -9,6 +9,9 @@
 #include "ClientConnection.h"
 #include "../../../ConnectionServer/src/shared/AccountTimeApi.h"
 
+#if defined(SWG_DATAGRAM_DRIVER)
+#include "sharedNetwork/UdpConnectionMT.h"
+#endif
 #include "DatabaseConnection.h"
 #include "ConfigLoginServer.h"
 #include "serverUtility/AdminAccountManager.h"
@@ -158,6 +161,34 @@ void ClientConnection::onReceive(const Archive::ByteStream &message) {
 void ClientConnection::validateClient(const std::string & id, const std::string & key)
 {
     if (getIsValidated() || AccountTimeApi::pending(this)) return;
+#if defined(SWG_DATAGRAM_DRIVER)
+    // The version check remains in onReceive. No player-supplied login, password
+    // or name-derived Station ID participates in a transport-authenticated login.
+    if (LoginServer::requiresTransportLogin())
+    {
+        SwgDatagramDriver::Login login{};
+        auto *peer = getUdpConnection();
+        if (!peer || peer->TakeLogin(login, !id.empty() || !key.empty()) != SwgDatagramDriver::Verified ||
+            !login.stationId || login.name[sizeof(login.name) - 1] != 0)
+        {
+            disconnect();
+            return;
+        }
+        std::string const account(login.name);
+        if (account.size() < 3 || account.size() > MAX_ACCOUNT_NAME_LENGTH ||
+            account[0] < 'a' || account[0] > 'z' ||
+            account.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
+            !DatabaseConnection::getInstance().hasStationIdScheme() ||
+            AdminAccountManager::getAdminLevel(account) > 0 ||
+            LoginServer::getInstance().getValidatedClient(login.stationId))
+        {
+            disconnect();
+            return;
+        }
+        LoginServer::getInstance().onValidateClient(login.stationId, account, this, true, nullptr, 0xFFFFFFFF, 0xFFFFFFFF);
+        return;
+    }
+#endif
     // to avoid having to re-type this stupid var all over the place
     // ideally we wouldn't copy this here, but it would be a huge pain
     const std::string trimmedId = trim(id);
