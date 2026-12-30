@@ -1,6 +1,6 @@
-# Phase 2 • Secure Win64 login and gameplay
+# Phase 2 â€¢ Secure Win64 login and gameplay
 
-Isolated prototype. Startup validates the opt-in mode, but the production QUIC driver is not installed yet. Current operators should use [the existing account configuration](account-service.md). Scope is Win64 and the player-facing listeners on LoginServer and ConnectionServer. Kuat, Win32, server-to-server game links and the existing external authentication adapter remain unchanged.
+Isolated developer integration. Win64 reaches both native listeners directly on loopback. Remote deployment remains experimental. Current operators should use [the existing account configuration](account-service.md). Scope is Win64 and the player-facing listeners on LoginServer and ConnectionServer. Kuat, Win32, server-to-server game links and the existing external authentication adapter remain unchanged.
 
 ## Decision
 
@@ -32,15 +32,15 @@ Win64 `feature/vs2026-win64` and server `feature/account-time-phase1` both link 
 
 | Source | Role |
 | --- | --- |
-| clientGame/GameNetwork.cpp 338–352 | Both game connections set useTcp=false. Select secure mode only for these client connections. |
-| sharedNetwork/Connection.cpp 198–235 and Service.cpp 70–144 | Outbound and listening paths construct UdpManagerMT parameters. Propagate an explicit transport selector in NetworkSetupData. Default to the existing driver. |
+| clientGame/GameNetwork.cpp 338â€“352 | Both game connections set useTcp=false. Select secure mode only for these client connections. |
+| sharedNetwork/Connection.cpp 198â€“235 and Service.cpp 70â€“144 | Outbound and listening paths construct UdpManagerMT parameters. Propagate an explicit transport selector in NetworkSetupData. Default to the existing driver. |
 | sharedNetwork/UdpLibraryMT/UdpManagerMT.cpp 21 | Forwards parameters to UdpManager. Retain the injected driver's owner until the manager and callbacks are finished. |
 | udplibrary/UdpLibrary.hpp and UdpLibrary.cpp | The game uses direct socket I/O by default. SWG_DATAGRAM_DRIVER adds a caller-owned driver to UdpManager::Params. It handles binding, local endpoint queries, sends, receives and port-alive packets. The injected path skips raw ICMP and disables address remapping. |
 | LoginServer/LoginServer.cpp and ConnectionServer/ConnectionServer.cpp | Select only the public client services. Leave CentralServer, database and management connections alone. |
 | CuiLoginManager.cpp 319 and CuiLoginManagerClusterPing | Cluster ping uses a separate UdpSock. Disable raw probes for secure profiles initially. Use authenticated latency measurements when connected. |
-| SwgCuiLoginScreen.cpp 103, 155–165 and LoginConnection.cpp 64–75 | Reuse the progress screen. Avoid sessionId, credential logging, password textboxes and the username suppression heuristic. |
-| LoginServer/ClientConnection.cpp 157–263 and AccountTimeApi.cpp 154 | Existing path derives Station ID from the name and can skip resolution under external auth. Dispatch secure admission before this path. |
-| LoginServer.cpp 1283–1288, GameNetwork.cpp 615, ConnectionServerConnection.cpp 67, ConnectionServer/ClientConnection.cpp 272 | Existing LoginClientToken → ClientIdMsg handoff. Require separate authorization on the second connection and cross-check the identity before accepting the token. |
+| SwgCuiLoginScreen.cpp 103, 155â€“165 and LoginConnection.cpp 64â€“75 | Reuse the progress screen. Avoid sessionId, credential logging, password textboxes and the username suppression heuristic. |
+| LoginServer/ClientConnection.cpp 157â€“263 and AccountTimeApi.cpp 154 | Existing path derives Station ID from the name and can skip resolution under external auth. Dispatch secure admission before this path. |
+| LoginServer.cpp 1283â€“1288, GameNetwork.cpp 615, ConnectionServerConnection.cpp 67, ConnectionServer/ClientConnection.cpp 272 | Existing LoginClientToken â†’ ClientIdMsg handoff. Require separate authorization on the second connection and cross-check the identity before accepting the token. |
 
 ### Current native integration status
 
@@ -49,7 +49,7 @@ Use -DSWG_DATAGRAM_DRIVER=ON for an isolated Linux CMake build. From its exe/lin
 - Win64 GameNetwork::connectAuthenticatedLoginServer takes an already admitted driver, clears saved in-memory credential fields and preserves the version handshake with empty identity fields. Once selected, the client blocks ordinary login retries and raw cluster pings and requires a fresh admitted world driver from its provider. Legacy mode retains existing authentication.
 - LoginServer::installLoginDriver accepts a listener driver before singleton construction. Only the public player service receives it. The MT wrapper takes a verified identity under the UDP lock. The driver must perform prior authorization outside that lock. Once selected, missing admission or client-supplied credentials cause disconnect. Admin names remain blocked. Before issuing the inner token, LoginServer asynchronously checks the verified name and Station ID against the account service. Pending lookups are cancelled on disconnect.
 - ConnectionServer::installPlayerDrivers requires a private driver and a separate public driver when that listener is enabled. The authenticated world connection must supply a fresh, one-use identity matching both fields of the secure game token before /admit reserves any gameplay capacity.
-- The driver entry points have no production caller yet. Setting required without installed drivers stops startup. The Keycloak and QUIC implementation in tests is fixture-only. Before activation, supply a lifetime-managed runtime adapter, connect browser login to the Win64 UI and server startup, and secure the subsequent galaxy connection. Do not set authenticationMode=required on a live server in anticipation of those changes.
+- The local profile now wires both native services and Win64 to MsQuic. Keep required mode off on live servers pending deployment and lifecycle tests.
 
 ### Transport implementation boundary
 
@@ -91,7 +91,7 @@ Plan a signed, versioned update manifest per operator and channel with separatel
 
 ## Prototype and release gates
 
-The [isolated Windows x64 ↔ Linux x64 harness](../tests/transport/README.md) now exercises both UDP libraries with temporary certificates. The optional identity test also joins browser sign-in to the encrypted probe for a single synthetic account. This has no live game integration.
+The [isolated Windows x64 â†” Linux x64 harness](../tests/transport/README.md) now exercises both UDP libraries with temporary certificates. The optional identity test also joins browser sign-in to the encrypted probe for a single synthetic account. This has no live game integration.
 
 | Test | Required result |
 | --- | --- |
@@ -104,7 +104,29 @@ The [isolated Windows x64 ↔ Linux x64 harness](../tests/transport/README.md) n
 | Controlled capture using synthetic markers on both player ports | Verify protected transport throughout, no raw probes or credentials. Check logs separately. Capture alone cannot establish security. |
 | Baseline versus prototype at idle and under load | Record handshake time, p50/p95/p99 latency, loss, retransmission, bytes, CPU, memory and queue depth. Agree performance budgets before rollout. |
 
-Unresolved until prototype: confirm the actual linked UDP library in each build, MsQuic packaging on supported hosts, callback lifetime under shutdown, path MTU and congestion behavior. Keep DTLS as the alternative if measurements rule out QUIC. No automatic downgrade between them.
+Remaining validation includes MsQuic packaging on supported hosts, callback lifetime under shutdown, path MTU and congestion behavior. Keep DTLS as the alternative if measurements rule out QUIC. No automatic downgrade between them.
+
+## Isolated native login
+
+Use the pinned MsQuic 2.6.5 artifacts from tests/transport/Test-Transport.ps1. Configure both Linux applications with -DSWG_DATAGRAM_DRIVER=ON, -DSWG_MSQUIC_INCLUDE pointing to the directory containing msquic.h and -DSWG_MSQUIC_LIBRARY pointing to the matching shared object. Install the runtime in the container. Use the client repository's tools/build-vs2026/QUIC.md in a separate build tree.
+
+Keep the database disposable and publish only 127.0.0.1 UDP ports 44453 (login) and 44463 (world). The client expects the advertised endpoint 127.0.0.1:44463 and galaxy swg. Use the existing enabled [AccountService] configuration with authenticationMode=required, an HTTPS endpoint for accounts-api and the usual private apiKey. Set quicAuthority, quicCertificate and quicPrivateKey to paths to game/ca.crt, game/server.crt and game/server.key inside the game container. Set quicLoginKey and quicWorldKey to separate random 32-byte hex credentials shared with the corresponding API settings. Keep secrets outside source control.
+
+The browser helper uses the local development identity service. Each listener uses a separate challenge and single-use grant. This test supports one configured linked account, eight peer slots per listener and 1200-byte game datagrams. Restart the client for a fresh session. Test cancellation, saturation, reconnects, shutdown and remote trust provisioning before release.
+
+### Certificate maintenance
+
+Run tests/transport/Renew-LocalCertificates.sh with bash as root in a dedicated Linux development container with OpenSSL, flock and persistent private /credentials. Start with an empty directory. Only this job may access authority/. Mount game/ read-only in the game container and api/ read-only in Kestrel (UID 1654). Deliver only the public ca.crt to the client as quic-ca.crt through a trusted channel.
+
+Run at startup or schedule a daily check inside that administrative environment, for example
+
+    15 3 * * * /bin/bash /opt/swg/Renew-LocalCertificates.sh
+
+Monitor errors and renewal messages. The job replaces 90-day leaves within 30 days of expiry. Drain and restart affected services to load replacements. Plan CA rollover and distribute new trust before expiry. Keep these local hostnames and keys out of production.
+
+### Operator SSH
+
+Gameplay requires no SSH credentials. For a separate operator key rotation, use a fresh filename and a passphrase with `ssh-keygen -t ed25519 -a 64 -f ~/.ssh/swg-operator-next`. Have the administrator add only the .pub key with existing restrictions. Keep the old session available and verify a second session using `ssh -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityAgent=none -i ~/.ssh/swg-operator-next user@host`. Retire the old authorization only after verification. Do not give the game or certificate job access to operator keys.
 
 ## References
 

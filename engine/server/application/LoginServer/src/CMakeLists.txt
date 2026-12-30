@@ -182,3 +182,11 @@ add_executable(int32_cluster_list_test EXCLUDE_FROM_ALL
 # The server's main() pulls some library objects in first; without it the
 # static libraries need to be searched as a group.
 target_link_libraries(int32_cluster_list_test -Wl,--start-group ${SWG_LOGIN_SERVER_LIBRARIES} -Wl,--end-group)
+
+# Explicitly enabled only in the isolated QUIC build.
+if(SWG_DATAGRAM_DRIVER AND SWG_MSQUIC_INCLUDE AND SWG_MSQUIC_LIBRARY)
+    target_sources(LoginServer PRIVATE ${SWG_EXTERNALS_SOURCE_DIR}/3rd/library/udplibrary/quic/SwgQuic.cpp)
+    target_compile_definitions(LoginServer PRIVATE SWG_MSQUIC_RUNTIME)
+    target_include_directories(LoginServer PRIVATE ${SWG_MSQUIC_INCLUDE} ${SWG_EXTERNALS_SOURCE_DIR}/3rd/library/udplibrary)
+    target_link_libraries(LoginServer ${SWG_MSQUIC_LIBRARY})
+endif()

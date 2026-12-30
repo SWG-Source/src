@@ -114,3 +114,11 @@ target_link_libraries(ConnectionServer
 	${CURL_LIBRARIES}
     ${CMAKE_DL_LIBS}
 )
+
+# Explicitly enabled only in the isolated QUIC build.
+if(SWG_DATAGRAM_DRIVER AND SWG_MSQUIC_INCLUDE AND SWG_MSQUIC_LIBRARY)
+    target_sources(ConnectionServer PRIVATE ${SWG_EXTERNALS_SOURCE_DIR}/3rd/library/udplibrary/quic/SwgQuic.cpp)
+    target_compile_definitions(ConnectionServer PRIVATE SWG_MSQUIC_RUNTIME)
+    target_include_directories(ConnectionServer PRIVATE ${SWG_MSQUIC_INCLUDE} ${SWG_EXTERNALS_SOURCE_DIR}/3rd/library/udplibrary)
+    target_link_libraries(ConnectionServer ${SWG_MSQUIC_LIBRARY})
+endif()

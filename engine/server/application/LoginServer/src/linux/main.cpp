@@ -6,6 +6,9 @@
 
 #include "ConfigLoginServer.h"
 #include "LoginServer.h"
+#ifdef SWG_MSQUIC_RUNTIME
+#include "../../../ConnectionServer/src/shared/AccountQuic.h"
+#endif
 
 #include "sharedCompression/SetupSharedCompression.h"
 #include "sharedDebug/SetupSharedDebug.h"
@@ -58,6 +61,13 @@ int main(int argc, char **argv) {
     Os::setProgramName("LoginServer");
     //setup the server
     ConfigLoginServer::install();
+#ifdef SWG_MSQUIC_RUNTIME
+    std::unique_ptr<SwgDatagramDriver> loginDriver;
+    if (AccountTimeApi::requiresTransport()) {
+        loginDriver = AccountTimeApi::listen(false, ConfigLoginServer::getClientServicePort());
+        LoginServer::installLoginDriver(*loginDriver);
+    }
+#endif
 
     //-- run game
     SetupSharedFoundation::callbackWithExceptionHandling(LoginServer::run);

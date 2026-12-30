@@ -1,6 +1,9 @@
 #include "FirstConnectionServer.h"
 #include "ConfigConnectionServer.h"
 #include "ConnectionServer.h"
+#ifdef SWG_MSQUIC_RUNTIME
+#include "../../../ConnectionServer/src/shared/AccountQuic.h"
+#endif
 
 #include "sharedCompression/SetupSharedCompression.h"
 #include "sharedDebug/SetupSharedDebug.h"
@@ -43,6 +46,15 @@ int main(int argc, char ** argv)
 	NetworkHandler::install();
 	Os::setProgramName("ConnectionServer");
 	ConfigConnectionServer::install();
+#ifdef SWG_MSQUIC_RUNTIME
+    std::unique_ptr<SwgDatagramDriver> publicDriver, privateDriver;
+    if (AccountTimeApi::requiresTransport()) {
+        privateDriver = AccountTimeApi::listen(true, ConfigConnectionServer::getClientServicePortPrivate());
+        if (ConfigConnectionServer::getStartPublicServer())
+            publicDriver = AccountTimeApi::listen(true, ConfigConnectionServer::getClientServicePortPublic());
+        ConnectionServer::installPlayerDrivers(publicDriver.get(), *privateDriver);
+    }
+#endif
         
 	//-- run game
 	ConnectionServer::install();

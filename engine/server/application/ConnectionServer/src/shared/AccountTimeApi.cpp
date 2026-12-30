@@ -18,6 +18,7 @@ namespace
         std::string galaxy;
         std::string key;
         bool secure = false;
+        std::string ca;
     };
 
     Settings settings;
@@ -107,6 +108,7 @@ namespace
         std::string const url = origin + "/api/v1/game/" + galaxy + "/accounts/" +
             std::to_string(station) + path;
         if (curl_easy_setopt(easy, CURLOPT_URL, url.c_str()) ||
+            (settings.secure && !settings.ca.empty() && curl_easy_setopt(easy, CURLOPT_CAINFO, settings.ca.c_str())) ||
             curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request->headers) ||
             curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||
             curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, 1000L) ||
@@ -121,7 +123,7 @@ namespace
 }
 
 bool AccountTimeApi::configure(std::string const &enabledValue, std::string endpoint,
-                               std::string const &galaxy, std::string const &key, bool validateStationKey, std::string const &transport)
+                               std::string const &galaxy, std::string const &key, bool validateStationKey, std::string const &transport, std::string const &ca)
 {
     bool const secure = transport == "required";
     if (!secure && !transport.empty() && transport != "legacy") return false;
@@ -150,7 +152,7 @@ bool AccountTimeApi::configure(std::string const &enabledValue, std::string endp
     if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, endpoint.c_str(), 0) != CURLUE_OK)
         return false;
 
-    settings = {true, true, std::move(endpoint), galaxy, key, secure};
+    settings = {true, true, std::move(endpoint), galaxy, key, secure, ca};
     return true;
 }
 

@@ -26,6 +26,6 @@ namespace AccountTimeApi
         auto read = [](char const *key) {
             return ConfigFile::getKeyString("AccountService", key, "");
         };
-        return configure(read("enabled"), read("endpoint"), read("galaxy"), read("apiKey"), validateStationKey, read("authenticationMode"));
+        return configure(read("enabled"), read("endpoint"), read("galaxy"), read("apiKey"), validateStationKey, read("authenticationMode"), read("quicAuthority"));
     }
 }
