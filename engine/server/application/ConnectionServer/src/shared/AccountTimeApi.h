@@ -12,7 +12,19 @@ namespace AccountTimeApi
     using Callback = std::function<void(bool, Days)>;
     // Startup only. A native section supersedes the environment-only adapter.
     bool configure(std::string const &enabledValue, std::string endpoint, std::string const &galaxy,
-                   std::string const &key, bool validateStationKey);
+                   std::string const &key, bool validateStationKey, std::string const &transport = {});
+    bool requiresTransport();
+    inline bool validLogin(std::string const &login)
+    {
+        return login.size() >= 3 && login.size() <= 15 && login.front() >= 'a' && login.front() <= 'z' &&
+            login.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") == std::string::npos;
+    }
+    inline bool matchesTransport(unsigned int station, char const (&name)[16], unsigned int expected,
+                                 std::string const &login)
+    {
+        return station && station == expected && name[15] == 0 && validLogin(login) && login == name;
+    }
+    bool checkTransport(void const *owner, unsigned int station, std::string const &login, Callback callback);
     bool enabled();
     bool shouldResolve(bool externalAuth);
     bool pending(void const *owner);

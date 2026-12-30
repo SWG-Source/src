@@ -10,7 +10,7 @@
 #include "Archive/ByteStream.h"
 #include "CentralServerConnection.h"
 #include "ClientConnection.h"
-#include "../../../ConnectionServer/src/shared/AccountTimeApi.h"
+#include "../../../ConnectionServer/src/shared/AccountServiceConfig.h"
 #include "ConfigLoginServer.h"
 #include "ConsoleManager.h"
 #include "CSToolConnection.h"
@@ -153,10 +153,13 @@ LoginServer::LoginServer()
 
 #if defined(SWG_DATAGRAM_DRIVER)
     loginListenerCreated = true;
+    AccountTimeApi::requireStartup(AccountTimeApi::requiresTransport() == requiresTransportLogin(),
+        "transport must match the installed login driver");
     if (loginDriver) {
         char const *external = ConfigLoginServer::getExternalAuthUrl();
-        FATAL(ConfigLoginServer::getValidateStationKey() || (external && *external),
-              ("Login driver cannot run with another login provider"));
+        AccountTimeApi::requireStartup(!ConfigLoginServer::getValidateStationKey() &&
+            !ConfigLoginServer::getUseExternalAuth() && !(external && *external),
+            "Login driver cannot run with another login provider");
         setup.loginDriver = loginDriver;
     }
 #endif
@@ -1050,6 +1053,10 @@ LoginServer::validateAccountForTransfer(const TransferRequestMoveValidation &req
 //-----------------------------------------------------------------------
 
 void LoginServer::run(void) {
+#if defined(SWG_DATAGRAM_DRIVER)
+    AccountTimeApi::requireStartup(AccountTimeApi::requiresTransport() == requiresTransportLogin(),
+        "transport must match the installed login driver");
+#endif
     NetworkHandler::install();
 
 #ifdef _DEBUG

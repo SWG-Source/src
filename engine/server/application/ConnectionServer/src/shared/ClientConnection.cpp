@@ -7,6 +7,9 @@
 #include <cinttypes>
 #include "ClientConnection.h"
 #include "AccountTimeApi.h"
+#if defined(SWG_DATAGRAM_DRIVER)
+#include "sharedNetwork/UdpConnectionMT.h"
+#endif
 
 #include "Archive/ByteStream.h"
 #include "ChatServerConnection.h"
@@ -301,6 +304,17 @@ void ClientConnection::handleClientIdMessage(const ClientIdMsg& msg)
 		LOG(loginTrace, ("ClientConnection SUID = %u", m_suid));
 
 	}
+#if defined(SWG_DATAGRAM_DRIVER)
+	// Require both the normal game token and a fresh admission on this exact peer.
+	if (result && AccountTimeApi::requiresTransport())
+	{
+		SwgDatagramDriver::Login identity{};
+		auto *peer = getUdpConnection();
+		result = m_isSecure && peer &&
+			peer->TakeLogin(identity, false) == SwgDatagramDriver::Verified &&
+			AccountTimeApi::matchesTransport(identity.stationId, identity.name, m_suid, m_accountName);
+	}
+#endif
 	if (result)
 	{
 		// verify version

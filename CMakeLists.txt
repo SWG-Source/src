@@ -8,6 +8,12 @@ include(CMakePrintHelpers)
 
 project(stellabellum C CXX)
 
+# This flag changes shared networking layouts. Apply it to the entire tree.
+option(SWG_DATAGRAM_DRIVER "Compile optional player datagram driver interfaces" OFF)
+if(SWG_DATAGRAM_DRIVER)
+    add_definitions(-DSWG_DATAGRAM_DRIVER)
+endif()
+
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux")
 
 set(SWG_ROOT_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})

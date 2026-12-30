@@ -27,6 +27,28 @@ int main()
                           "https://user@host", "https://host?x", "https://host#x"})
         assert(!configure("true", endpoint, "kuat", key, false));
 
+    char name[16] = "alice";
+    assert(matchesTransport(42, name, 42, "alice"));
+    assert(!matchesTransport(42, name, 43, "alice"));
+    assert(!matchesTransport(42, name, 42, "pilot"));
+    assert(!matchesTransport(0, name, 0, "alice"));
+    name[15] = 'x';
+    assert(!matchesTransport(42, name, 42, "alice"));
+
+    assert(!configure("true", "https://example.org", "kuat", key, false, "typo"));
+    assert(!configure("false", "", "", "", false, "required"));
+    assert(!configure("true", "http://example.org", "kuat", key, false, "required"));
+    assert(!configure("true", "https://example.org", "kuat", key, true, "required"));
+#if defined(SWG_DATAGRAM_DRIVER)
+    assert(configure("true", "https://example.org", "kuat", key, false, "required"));
+    assert(requiresTransport() && !shouldResolve(false));
+    assert(!resolve(name, 42, "alice", [](bool, Days) { assert(false); }));
+#else
+    assert(!configure("true", "https://example.org", "kuat", key, false, "required"));
+#endif
+    assert(configure("true", "http://example.org", "kuat", key, false, "legacy"));
+    assert(!requiresTransport() && !checkTransport(&name, 42, "alice", [](bool, Days) { assert(false); }));
+
     setenv("SWG_ACCOUNT_PROVISIONING", "off", 1);
     assert(configure("true", "https://accounts.example.org/", "kuat", key, false));
     assert(enabled() && shouldResolve(false) && !shouldResolve(true));

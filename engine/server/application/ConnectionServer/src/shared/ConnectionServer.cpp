@@ -10,7 +10,7 @@
 #include "CentralConnection.h"
 #include "ChatServerConnection.h"
 #include "ClientConnection.h"
-#include "AccountTimeApi.h"
+#include "AccountServiceConfig.h"
 #include "ConfigConnectionServer.h"
 #include "ConnectionServerMetricsData.h"
 #include "CustomerServiceConnection.h"
@@ -62,6 +62,10 @@
 namespace ConnectionServerNamespace {
     ConnectionServer *s_connectionServer = 0;
     NetworkSetupData *s_clientServiceSetup = 0;
+#if defined(SWG_DATAGRAM_DRIVER)
+    SwgDatagramDriver *publicTransport = nullptr;
+    SwgDatagramDriver *privateTransport = nullptr;
+#endif
 
     const std::string SCENE_NAME_TUTORIAL = "tutorial";
     const std::string SCENE_NAME_FALCON_PREFIX = "space_npe_falcon";
@@ -70,6 +74,16 @@ namespace ConnectionServerNamespace {
 using namespace ConnectionServerNamespace;
 
 // ======================================================================
+
+#if defined(SWG_DATAGRAM_DRIVER)
+void ConnectionServer::installPlayerDrivers(SwgDatagramDriver *publicDriver, SwgDatagramDriver &privateDriver)
+{
+    FATAL(s_clientServiceSetup || privateTransport || publicDriver == &privateDriver,
+          ("Install distinct player drivers once before ConnectionServer startup"));
+    publicTransport = publicDriver;
+    privateTransport = &privateDriver;
+}
+#endif
 
 ConnectionServer &ConnectionServer::instance() {
     return *s_connectionServer;
@@ -83,6 +97,12 @@ ConnectionServer::ConnectionServer()
           centralConnection(0), chatServers(), customerServiceServers(), clientMap(), connectedMap(), gameServerMap(),
           freeTrials(), networkBarrier(0), pingSocket(new UdpSock), m_recoverTime(0), m_pingTrafficNumBytes(0),
           m_recoveringClientList() {
+#if defined(SWG_DATAGRAM_DRIVER)
+    bool const required = AccountTimeApi::requiresTransport();
+    AccountTimeApi::requireStartup(required == (privateTransport != nullptr) &&
+        (!ConfigConnectionServer::getStartPublicServer() || required == (publicTransport != nullptr)),
+        "transport must match every enabled ConnectionServer listener");
+#endif
     if (s_clientServiceSetup == 0) {
         s_clientServiceSetup = new NetworkSetupData;
     }
@@ -511,10 +531,16 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
 
             if (ConfigConnectionServer::getStartPublicServer()) {
                 s_clientServiceSetup->port = ConfigConnectionServer::getClientServicePortPublic();
+#if defined(SWG_DATAGRAM_DRIVER)
+                s_clientServiceSetup->loginDriver = publicTransport;
+#endif
                 clientServicePublic = new Service(ConnectionAllocator<ClientConnection>(), *s_clientServiceSetup);
             }
 
             s_clientServiceSetup->port = ConfigConnectionServer::getClientServicePortPrivate();
+#if defined(SWG_DATAGRAM_DRIVER)
+            s_clientServiceSetup->loginDriver = privateTransport;
+#endif
             clientServicePrivate = new Service(ConnectionAllocator<ClientConnection>(), *s_clientServiceSetup);
 
             connectToMessage("ClientConnectionOpened");

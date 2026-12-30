@@ -175,9 +175,8 @@ void ClientConnection::validateClient(const std::string & id, const std::string 
             return;
         }
         std::string const account(login.name);
-        if (account.size() < 3 || account.size() > MAX_ACCOUNT_NAME_LENGTH ||
-            account[0] < 'a' || account[0] > 'z' ||
-            account.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos ||
+        if (account.size() > MAX_ACCOUNT_NAME_LENGTH ||
+            !AccountTimeApi::validLogin(account) ||
             !DatabaseConnection::getInstance().hasStationIdScheme() ||
             AdminAccountManager::getAdminLevel(account) > 0 ||
             LoginServer::getInstance().getValidatedClient(login.stationId))
@@ -185,7 +184,17 @@ void ClientConnection::validateClient(const std::string & id, const std::string 
             disconnect();
             return;
         }
-        LoginServer::getInstance().onValidateClient(login.stationId, account, this, true, nullptr, 0xFFFFFFFF, 0xFFFFFFFF);
+        StationId const station = login.stationId;
+        auto complete = [this, station, account](bool ok, AccountTimeApi::Days)
+        {
+            if (!ok || getIsValidated() || LoginServer::getInstance().getValidatedClient(station))
+            {
+                disconnect();
+                return;
+            }
+            LoginServer::getInstance().onValidateClient(station, account, this, true, nullptr, 0xFFFFFFFF, 0xFFFFFFFF);
+        };
+        if (!AccountTimeApi::checkTransport(this, station, account, complete)) disconnect();
         return;
     }
 #endif

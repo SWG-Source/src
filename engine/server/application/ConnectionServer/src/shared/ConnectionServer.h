@@ -28,12 +28,19 @@ class ConnectionServerMetricsData;
 class NetworkBarrier;
 class SessionApiClient;
 class UdpSock;
+#if defined(SWG_DATAGRAM_DRIVER)
+class SwgDatagramDriver;
+#endif
 
 //-----------------------------------------------------------------------
 
 class ConnectionServer : public MessageDispatch::Receiver
 {
   public:
+#if defined(SWG_DATAGRAM_DRIVER)
+    // Caller owns both drivers until all client services have been destroyed.
+    static void installPlayerDrivers(SwgDatagramDriver *publicDriver, SwgDatagramDriver &privateDriver);
+#endif
 	static void            install();
 	static void            remove();
 	void setDone(char const *reasonfmt, ...);

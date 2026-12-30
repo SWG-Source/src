@@ -93,7 +93,7 @@ void ConfigConnectionServer::install(void)
 
 	KEY_BOOL     (validateStationKey, false);
 	bool const accountServiceValid = AccountTimeApi::installConfig(data->validateStationKey);
-	FATAL(!accountServiceValid, ("Invalid [AccountService]: check enabled, endpoint, galaxy, apiKey and validateStationKey"));
+	AccountTimeApi::requireStartup(accountServiceValid, "Check enabled, endpoint, galaxy, apiKey, validateStationKey and authenticationMode (required needs HTTPS and a driver build)");
 	KEY_STRING   (sessionServers, "");
 	KEY_INT      (sessionType, SESSION_TYPE_STARWARS);
 	KEY_BOOL     (disableSessionLogout, false);

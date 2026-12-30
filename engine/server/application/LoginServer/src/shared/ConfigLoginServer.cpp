@@ -121,7 +121,7 @@ void ConfigLoginServer::install(void)
 	KEY_STRING(externalAuthURL, "");
 	KEY_STRING(externalAuthSecretKey, "");
 	bool const accountServiceValid = AccountTimeApi::installConfig(data->validateStationKey);
-	FATAL(!accountServiceValid, ("Invalid [AccountService]: check enabled, endpoint, galaxy, apiKey and validateStationKey"));
+	AccountTimeApi::requireStartup(accountServiceValid, "Check enabled, endpoint, galaxy, apiKey, validateStationKey and authenticationMode (required needs HTTPS and a driver build)");
 	KEY_BOOL(useOldSuidGenerator, false);
 	// Optional: asserts the station id scheme recorded in the login
 	// database (gcc32 or gcc64). It never selects the scheme.

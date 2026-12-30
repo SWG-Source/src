@@ -17,6 +17,7 @@ namespace
         std::string endpoint;
         std::string galaxy;
         std::string key;
+        bool secure = false;
     };
 
     Settings settings;
@@ -120,8 +121,15 @@ namespace
 }
 
 bool AccountTimeApi::configure(std::string const &enabledValue, std::string endpoint,
-                               std::string const &galaxy, std::string const &key, bool validateStationKey)
+                               std::string const &galaxy, std::string const &key, bool validateStationKey, std::string const &transport)
 {
+    bool const secure = transport == "required";
+    if (!secure && !transport.empty() && transport != "legacy") return false;
+#if !defined(SWG_DATAGRAM_DRIVER)
+    if (secure) return false;
+#endif
+    if (secure && (endpoint.compare(0, 8, "https://") != 0 ||
+                   enabledValue == "0" || enabledValue == "false")) return false;
     if (enabledValue == "false" || enabledValue == "0")
     {
         settings = {true, false, {}, {}, {}};
@@ -142,8 +150,19 @@ bool AccountTimeApi::configure(std::string const &enabledValue, std::string endp
     if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, endpoint.c_str(), 0) != CURLUE_OK)
         return false;
 
-    settings = {true, true, std::move(endpoint), galaxy, key};
+    settings = {true, true, std::move(endpoint), galaxy, key, secure};
     return true;
+}
+
+bool AccountTimeApi::requiresTransport()
+{
+    return settings.secure;
+}
+
+bool AccountTimeApi::checkTransport(void const *owner, unsigned int station, std::string const &login, Callback callback)
+{
+    return requiresTransport() && owner && station && validLogin(login) && callback && !pending(owner) &&
+        submit(owner, station, login, std::move(callback), "/transport-check");
 }
 
 bool AccountTimeApi::enabled()
@@ -153,7 +172,7 @@ bool AccountTimeApi::enabled()
 
 bool AccountTimeApi::shouldResolve(bool externalAuth)
 {
-    if (externalAuth) return false;
+    if (externalAuth || requiresTransport()) return false;
     if (settings.configured) return settings.active;
     auto const *mode = std::getenv("SWG_ACCOUNT_PROVISIONING");
     return mode && std::string(mode) != "off";
@@ -189,6 +208,7 @@ bool AccountTimeApi::resolve(void const *owner, unsigned int station, std::strin
                              std::string const &gameCode)
 {
     // Never forward a regular password to the account service.
+    if (requiresTransport()) return false;
     if (!gameCode.empty() && (gameCode.size() != 16 || gameCode.compare(0, 3, "SWG") != 0 ||
         gameCode.find_first_not_of("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 3) != std::string::npos)) return false;
     if (!settings.configured)
