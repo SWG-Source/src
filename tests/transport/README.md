@@ -21,9 +21,20 @@ Each case publishes one random UDP port on host loopback. Private keys live in t
 3. The unmodified inner managers negotiate a connection and echo twelve synthetic messages byte for byte. Five small reliable exchanges use normal buffering, four force a flush at both ends, then come a 496-byte payload, a fragmented 4096-byte payload and one unbuffered unreliable exchange. The QUIC client deliberately discards the next full 496-byte inner frame during the 4096-byte send. Successful reassembly demonstrates recovery by the inner reliable channel. This is a single injected loss, not a general loss simulation.
 4. Separate runs with an unrelated trust certificate, a mismatched certificate hostname and a wrong ALPN must fail before starting the inner manager. Expected transport statuses are specific to this Windows MsQuic package.
 
+## Concurrent connections and replacement
+
+The additional swg-multi-v1 case runs three independent Win64 UdpManager instances in one process. They share one Linux listener and one server UdpManager. This case uses the same QUIC transport with an isolated test ALPN. The three-slot bound is a test fixture, independent of character and account limits.
+
+- Each accepted connection has a stable callback context, a receive queue capped at 128 frames and at most 128 outstanding sends. The manager thread polls ready peers round-robin. Callbacks never dispatch game messages.
+- Payloads have distinct labels and byte patterns. Each client verifies its own replies over four rounds alternating 32-byte messages and fragmented 4096-byte messages. A fourth connection must fail when full. The server also asserts that it recorded exactly one capacity refusal.
+- After round two, the first client shuts down its QUIC connection. The server waits for shutdown completion, closes the handle, discards queued frames, checks outstanding sends and disconnects the old inner connection. The two surviving clients must receive the retirement notification before a replacement connects.
+- The replacement gets a new synthetic address. The server attempts a send to the retired address while all slots are occupied again and requires rejection. The run must finish with 12 correct echoes, zero receive overflows and four retired routes.
+
+The probe assigns monotonically increasing synthetic ports 44456 through 65535 on a virtual loopback address. It refuses new connections on exhaustion. This prevents address reuse during this short test but limits the listener lifetime. A real server needs generation-aware routing across the entire transport and game lifecycle, including failed admission, half-open connections, timeouts and address reuse. Never use the synthetic address for player identity, IP policy or audit.
+
 ## Local observations
 
-On 2026-12-29 with Win64 320e35f52 and Linux server 88214988, all five cases passed. Representative 32-byte round trips including game-library polling and OS scheduling:
+On 2026-12-29 with Win64 320e35f52 and Linux server 88214988, the original five cases passed. The subsequent six-case run also passed with the shared listener. Representative 32-byte round trips including game-library polling and OS scheduling:
 
 | Mode | Buffered median (5) | Explicit flush median (4) |
 | --- | ---: | ---: |
@@ -34,8 +45,8 @@ The tunnel sent full 496-byte frames both ways. The common buffering delay is wo
 
 ## Before game integration
 
-The test represents one peer using fixed synthetic inner addresses. It exercises UdpManager directly, without UdpManagerMT, game compression callbacks, a real character or an authenticated player. Only the server certificate is authenticated. No packet capture or load test was performed. The adapter must stay out of production until the following work is complete.
+The tests exercise UdpManager directly, without UdpManagerMT, game compression callbacks, a real character or an authenticated player. Only the server certificate is authenticated. No packet capture or load test was performed. The adapter must stay out of production until the following work is complete.
 
 - Bind a fresh account-service admission to each verified QUIC connection independently for login and galaxy entry. Reject all SWG messages before admission.
-- Implement a multi-peer listener with generation-safe routing, bounded per-peer resources, disconnect cleanup and shutdown tests under concurrent traffic.
+- Replace the fixed test slots and finite synthetic address space with production routing. Exercise concurrent shutdown, queue pressure and repeated reconnects under load.
 - Exercise the game wrappers, path MTU changes, delayed and reordered traffic, sustained loss, reconnects and the Win32 compatibility matrix. Verify traffic on both test ports with synthetic markers. Measure optimized builds under load.

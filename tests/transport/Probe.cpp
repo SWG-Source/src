@@ -1,7 +1,9 @@
-// Isolated one-peer transport experiment. Never linked into game binaries.
+// Isolated multi-peer transport experiment. Never linked into game binaries.
 #define NOMINMAX
 #include <msquic.h>
 #include <algorithm>
+#include <array>
+#include <map>
 #include <string>
 #include <atomic>
 #include <chrono>
@@ -32,7 +34,8 @@ static void requireStatus(QUIC_STATUS s, const char* stage) {
     }
 }
 
-// One synthetic inner peer. Only the outer connection owns a real socket.
+// Only the outer connections own real sockets. The manager thread owns routing
+// and reclamation. Each QUIC callback has a stable slot until ConnectionClose.
 // Platform helpers supply clock, address conversion and sleep.
 class Tunnel final : public UdpPlatformDriver {
     struct Frame {
@@ -41,17 +44,36 @@ class Tunnel final : public UdpPlatformDriver {
     };
     const QUIC_API_TABLE* api = nullptr;
     HQUIC registration = nullptr, configuration = nullptr, listener = nullptr;
-    std::atomic<HQUIC> peer{nullptr};
-    std::atomic<bool> connected{false}, closed{false};
-    std::atomic<unsigned> pending{0}, capacity{0};
-    std::mutex lock;
-    std::deque<std::vector<uint8_t>> incoming;
+    struct Peer {
+        HQUIC handle = nullptr;
+        int route = 0;
+        std::atomic<bool> claimed{false}, published{false}, connected{false}, closed{false}, complete{false};
+        std::atomic<unsigned> pending{0}, capacity{0}, overflows{0};
+        std::mutex lock;
+        std::deque<std::vector<uint8_t>> incoming;
+
+        bool ready() const { return published && connected && !closed && capacity >= limit; }
+        void retire(const QUIC_API_TABLE* api) {
+            published = false;
+            if (handle) api->ConnectionClose(handle);
+            handle = nullptr;
+            incoming.clear();
+            connected = closed = complete = false;
+            capacity = 0;
+            claimed = false;
+        }
+    };
+    static constexpr unsigned slots = 3;
+    std::array<Peer, slots> peers{};
+    std::atomic<unsigned> refused{0};
+    std::atomic<unsigned> nextRoute{innerPort + 1};
+    unsigned cursor = 0;
     bool accepting = false;
     UdpPlatformAddress loopback;
     int localPort = 0;
 
     static QUIC_STATUS QUIC_API onConnection(HQUIC, void* context, QUIC_CONNECTION_EVENT* event) {
-        auto& t = *static_cast<Tunnel*>(context);
+        auto& t = *static_cast<Peer*>(context);
         switch (event->Type) {
         case QUIC_CONNECTION_EVENT_CONNECTED:
             t.connected = true;
@@ -62,7 +84,7 @@ class Tunnel final : public UdpPlatformDriver {
             break;
         case QUIC_CONNECTION_EVENT_DATAGRAM_RECEIVED: {
             const auto& data = *event->DATAGRAM_RECEIVED.Buffer;
-            if (!t.connected || !data.Length || data.Length > limit) break;
+            if (!t.connected || t.closed || !data.Length || data.Length > limit) break;
             std::lock_guard<std::mutex> guard(t.lock);
             if (t.incoming.size() < queueLimit)
                 t.incoming.emplace_back(data.Buffer, data.Buffer + data.Length);
@@ -79,8 +101,12 @@ class Tunnel final : public UdpPlatformDriver {
             std::fprintf(stderr, "transport status 0x%x\n", unsigned(event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status));
             t.closed = true;
             break;
+        case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER:
+            t.closed = true;
+            break;
         case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
             t.closed = true;
+            t.complete = true;
             break;
         default: break;
         }
@@ -91,28 +117,51 @@ class Tunnel final : public UdpPlatformDriver {
         if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION) return QUIC_STATUS_SUCCESS;
         auto& t = *static_cast<Tunnel*>(context);
         auto connection = event->NEW_CONNECTION.Connection;
-        HQUIC empty = nullptr;
-        if (!t.peer.compare_exchange_strong(empty, connection)) return QUIC_STATUS_CONNECTION_REFUSED;
-        t.api->SetCallbackHandler(connection, reinterpret_cast<void*>(onConnection), &t);
-        auto status = t.api->ConnectionSetConfiguration(connection, t.configuration);
-        if (QUIC_FAILED(status)) t.peer = nullptr;
-        return status;
+        if (t.nextRoute > 65535) return QUIC_STATUS_CONNECTION_REFUSED;
+        for (auto& p : t.peers) {
+            if (p.claimed.exchange(true)) continue;
+            // Never recycle an inner address in this listener's lifetime. A
+            // delayed send on an old UdpConnection must not reach its successor.
+            unsigned route = t.nextRoute.fetch_add(1);
+            if (route > 65535) {
+                p.claimed = false;
+                return QUIC_STATUS_CONNECTION_REFUSED;
+            }
+            p.route = int(route);
+            p.handle = connection;
+            t.api->SetCallbackHandler(connection, reinterpret_cast<void*>(onConnection), &p);
+            auto status = t.api->ConnectionSetConfiguration(connection, t.configuration);
+            if (QUIC_FAILED(status)) {
+                p.handle = nullptr;
+                p.claimed = false;
+            } else {
+                p.published = true;
+            }
+            return status;
+        }
+        ++t.refused;
+        return QUIC_STATUS_CONNECTION_REFUSED;
     }
 
 public:
-    std::atomic<unsigned> overflows{0};
+    unsigned capacityRefusals() const { return refused.load(); }
+    unsigned overflows() const {
+        unsigned count = 0;
+        for (auto& p : peers) count += p.overflows;
+        return count;
+    }
     unsigned sent = 0, largest = 0;
     bool loseFullFrame = false;
 
     ~Tunnel() override {
         if (listener) api->ListenerClose(listener);
-        if (peer) api->ConnectionClose(peer);
+        for (auto& p : peers) p.retire(api);
         if (configuration) api->ConfigurationClose(configuration);
         if (registration) api->RegistrationClose(registration);
         if (api) MsQuicClose(api);
     }
 
-    void start(bool server, uint16_t port, const char* trust, const char* protocol) {
+    bool start(bool server, uint16_t port, const char* trust, const char* protocol) {
         accepting = server;
         localPort = server ? innerPort : innerPort + 1;
         loopback.SetAddress("127.0.0.1");
@@ -147,44 +196,75 @@ public:
             std::puts("listening");
             std::fflush(stdout);
         } else {
-            HQUIC connection{};
-            requireStatus(api->ConnectionOpen(registration, onConnection, this, &connection), "connection");
-            peer = connection;
+            auto& p = peers.front();
+            p.route = innerPort;
+            requireStatus(api->ConnectionOpen(registration, onConnection, &p, &p.handle), "connection");
+            auto connection = p.handle;
+            p.published = true;
             requireStatus(api->ConnectionStart(connection, configuration, QUIC_ADDRESS_FAMILY_INET,
                 "localhost", port), "dial");
         }
         auto deadline = ClockType::now() + 15s;
-        while (!closed && !ready() && ClockType::now() < deadline) std::this_thread::sleep_for(1ms);
-        check(ready(), "secure handshake failed");
-        std::printf("QUIC connected, DATAGRAM capacity %u\n", capacity.load());
+        while ((server || !peers.front().closed) && !ready() && ClockType::now() < deadline) std::this_thread::sleep_for(1ms);
+        if (!ready()) return false;
+        std::printf("QUIC connected, DATAGRAM capacity %u\n", peers.front().capacity.load());
+        return true;
     }
 
-    bool ready() const { return connected && !closed && capacity >= limit; }
+    bool ready() const {
+        for (auto& p : peers) if (p.ready()) return true;
+        return false;
+    }
+
+    void shutdownClient() {
+        api->ConnectionShutdown(peers.front().handle, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
+    }
+
+    // Called by the single polling thread, outside GiveTime and library callbacks.
+    int reap() {
+        for (auto& p : peers) {
+            if (!p.published || !p.complete) continue;
+            int old = p.route;
+            p.retire(api);
+            check(p.pending == 0, "send buffers survived shutdown");
+            return old;
+        }
+        return 0;
+    }
     bool SocketOpen(int port, int, int, const char*) override { return ready() && (!port || port == localPort); }
     void SocketClose() override {}
     int SocketGetLocalPort() override { return localPort; }
     bool SocketGetLocalIp(UdpPlatformAddress* ip) override { *ip = loopback; return true; }
     int SocketReceive(char* out, int size, UdpPlatformAddress* ip, int* port) override {
-        std::lock_guard<std::mutex> guard(lock);
-        if (incoming.empty()) return -1;
-        auto bytes = std::move(incoming.front());
-        incoming.pop_front();
-        if (int(bytes.size()) > size) return -1;
-        *ip = loopback;
-        *port = accepting ? innerPort + 1 : innerPort;
-        std::memcpy(out, bytes.data(), bytes.size());
-        return int(bytes.size());
+        for (unsigned i = 0; i < slots; ++i) {
+            auto& p = peers[cursor++ % slots];
+            if (!p.ready()) continue;
+            std::lock_guard<std::mutex> guard(p.lock);
+            if (p.incoming.empty() || p.closed) continue;
+            auto bytes = std::move(p.incoming.front());
+            p.incoming.pop_front();
+            if (int(bytes.size()) > size) return -1;
+            *ip = loopback;
+            *port = p.route;
+            std::memcpy(out, bytes.data(), bytes.size());
+            return int(bytes.size());
+        }
+        return -1;
     }
     bool SocketSend(const char* data, int size, const UdpPlatformAddress* ip, int port) override {
-        if (!ready() || !data || !ip || !(*ip == loopback) || port != (accepting ? innerPort+1 : innerPort)
-            || size <= 0 || size > limit || pending >= queueLimit) return false;
+        if (!data || !ip || !(*ip == loopback) || size <= 0 || size > limit) return false;
+        Peer* target = nullptr;
+        for (auto& p : peers) {
+            if (p.ready() && p.route == port) { target = &p; break; }
+        }
+        if (!target || target->pending >= queueLimit) return false;
         if (loseFullFrame && size == limit) { loseFullFrame = false; return true; }
         auto f = new Frame;
         f->buffer = {uint32_t(size), f->bytes};
         std::memcpy(f->bytes, data, size);
-        ++pending;
-        if (QUIC_FAILED(api->DatagramSend(peer, &f->buffer, 1, QUIC_SEND_FLAG_NONE, f))) {
-            --pending;
+        ++target->pending;
+        if (QUIC_FAILED(api->DatagramSend(target->handle, &f->buffer, 1, QUIC_SEND_FLAG_NONE, f))) {
+            --target->pending;
             delete f;
             return false;
         }
@@ -309,10 +389,177 @@ static void exercise(Tunnel* driver, bool server, int portNumber) {
     }
     check(handler.received == rounds, "unexpected traffic");
     if (!driver) { std::puts("PASS legacy UDP"); return; }
-    check(!driver->overflows && driver->sent && driver->largest == limit, "datagram coverage");
+    check(!driver->overflows() && driver->sent && driver->largest == limit, "datagram coverage");
     std::printf("PASS %u messages, %u datagrams sent, largest %u bytes\n",
         handler.received, driver->sent, driver->largest);
 }
+
+// A shared server UdpManager and three independent client UdpManagers. Messages
+// carry test labels only. These are not authenticated player identities.
+namespace ManyPeers {
+constexpr unsigned count = 3;
+constexpr uint8_t retired = 0x7f;
+
+struct Release {
+    void operator()(UdpManager* manager) const { manager->Release(); }
+};
+using Manager = std::unique_ptr<UdpManager, Release>;
+
+static Manager makeManager(Tunnel& driver, UdpManagerHandler* handler) {
+    UdpParams params;
+    params.udpDriver = &driver;
+    params.handler = handler;
+    params.port = driver.SocketGetLocalPort();
+    params.portRange = 0;
+    params.maxConnections = handler ? count : 1;
+    params.maxRawPacketSize = limit;
+    params.allowPortRemapping = false;
+    return Manager(new UdpManager(&params));
+}
+
+struct Server : UdpManagerHandler, UdpConnectionHandler {
+    std::map<int, UdpConnection*> active;
+    std::map<int, unsigned> labels;
+    int stale = 0;
+    unsigned accepted = 0, echoes = 0;
+
+    void OnConnectRequest(UdpConnection* c) override {
+        int route = c->GetDestinationPort();
+        check(route != stale && active.emplace(route, c).second, "route collision");
+        c->AddRef();
+        c->SetHandler(this);
+        ++accepted;
+    }
+    void OnRoutePacket(UdpConnection* c, const udp_uchar* data, int size) override {
+        check(size >= 2 && active.size() == count, "expected three live peers");
+        int route = c->GetDestinationPort();
+        check(labels.emplace(route, data[0]).first->second == data[0], "peer identity changed");
+        check(c->Send(cUdpChannelReliable1, data, size), "echo send failed");
+        c->FlushChannels();
+        ++echoes;
+    }
+    void remove(int route) {
+        auto c = active.at(route);
+        active.erase(route);
+        c->SetHandler(nullptr);
+        c->Disconnect();
+        c->Release();
+    }
+    ~Server() {
+        while (!active.empty()) remove(active.begin()->first);
+    }
+};
+
+static void serve(Tunnel& driver) {
+    Server server;
+    auto manager = makeManager(driver, &server);
+    auto deadline = ClockType::now() + 30s;
+    bool checkedStale = false;
+    while (server.accepted < count + 1 || !server.active.empty()) {
+        check(ClockType::now() < deadline, "server timeout");
+        manager->GiveTime();
+        while (int route = driver.reap()) {
+            server.remove(route);
+            if (!server.stale) {
+                check(server.labels.at(route) == 1 && server.active.size() == 2, "wrong disconnect");
+                server.stale = route;
+                for (auto& pair : server.active) {
+                    check(pair.second->Send(cUdpChannelReliable1, &retired, 1), "retirement signal");
+                    pair.second->FlushChannels();
+                }
+            }
+        }
+        if (!checkedStale && server.stale && server.active.size() == count) {
+            UdpPlatformAddress ip;
+            ip.SetAddress("127.0.0.1");
+            check(!driver.SocketSend("stale", 5, &ip, server.stale), "old route reachable");
+            checkedStale = true;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    check(driver.capacityRefusals() == 1, "expected one full-listener rejection");
+    check(checkedStale && server.labels.size() == count+1 && server.echoes == 12 &&
+        !driver.overflows(), "incomplete server coverage");
+    std::puts("PASS shared listener: fourth client refused at capacity, four routes retired, stale send rejected, 12 echoes");
+}
+
+struct Client : UdpConnectionHandler {
+    Tunnel driver;
+    Manager manager;
+    UdpConnection* connection = nullptr;
+    std::vector<uint8_t> expected;
+    bool notified = false;
+    uint8_t label;
+
+    Client(uint16_t port, const char* trust, const char* protocol, uint8_t id) : label(id) {
+        check(driver.start(false, port, trust, protocol), "client handshake failed");
+        manager = makeManager(driver, nullptr);
+        connection = manager->EstablishConnection("127.0.0.1", innerPort, 5000);
+        check(connection != nullptr, "connect failed");
+        connection->SetHandler(this);
+    }
+    ~Client() {
+        connection->SetHandler(nullptr);
+        connection->Release();
+    }
+    void send(unsigned round) {
+        expected.resize(round % 2 ? 4096 : 32);
+        for (unsigned i = 0; i < expected.size(); ++i)
+            expected[i] = uint8_t(label + i * 17 + round * 31);
+        expected[0] = label;
+        check(connection->Send(cUdpChannelReliable1, expected.data(), int(expected.size())), "client send failed");
+        connection->FlushChannels();
+    }
+    void OnRoutePacket(UdpConnection*, const udp_uchar* data, int size) override {
+        if (size == 1 && data[0] == retired) {
+            check((label == 2 || label == 3) && !notified, "unexpected retirement");
+            notified = true;
+            return;
+        }
+        check(!expected.empty() && size == int(expected.size()) &&
+              std::equal(expected.begin(), expected.end(), data), "crossed or duplicate response");
+        expected.clear();
+    }
+};
+
+static void run(uint16_t port, const char* trust, const char* protocol) {
+    std::array<std::unique_ptr<Client>, count> clients;
+    for (unsigned i = 0; i < count; ++i)
+        clients[i] = std::make_unique<Client>(port, trust, protocol, uint8_t(i+1));
+    auto waitAll = [&](auto done) {
+        auto deadline = ClockType::now() + 7s;
+        for (;;) {
+            check(ClockType::now() < deadline, "multi-client timeout");
+            bool all = true;
+            for (auto& c : clients) {
+                if (!c) continue;
+                check(c->driver.ready() && !c->driver.overflows(), "peer failed");
+                c->manager->GiveTime();
+                if (!done(*c)) all = false;
+            }
+            if (all) return;
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    for (unsigned round = 0; round < 4; ++round) {
+        if (round == 2) {
+            clients[0]->driver.shutdownClient();
+            clients[0].reset();
+            waitAll([](const Client& c) { return c.notified; });
+            clients[0] = std::make_unique<Client>(port, trust, protocol, 4);
+        }
+        waitAll([](const Client& c) { return c.connection->GetStatus() == UdpConnection::cStatusConnected; });
+        if (round == 1) {
+            Tunnel excess;
+            check(!excess.start(false, port, trust, protocol), "capacity exceeded");
+        }
+        for (auto& c : clients) c->send(round);
+        waitAll([](const Client& c) { return c.expected.empty(); });
+    }
+    for (auto& c : clients) c->driver.shutdownClient();
+    std::puts("PASS three concurrent clients, replacement and isolated payloads");
+}
+} // namespace ManyPeers
 
 int main(int argc, char** argv) {
     try {
@@ -324,8 +571,16 @@ int main(int argc, char** argv) {
             exercise(nullptr, server, port);
             return 0;
         }
+        if (!server && std::strcmp(argv[4], "swg-multi-v1") == 0) {
+            ManyPeers::run(uint16_t(port), argv[3], argv[4]);
+            return 0;
+        }
         Tunnel tunnel;
-        tunnel.start(server, uint16_t(port), argv[3], argv[4]);
+        check(tunnel.start(server, uint16_t(port), argv[3], argv[4]), "secure handshake failed");
+        if (std::strcmp(argv[4], "swg-multi-v1") == 0) {
+            ManyPeers::serve(tunnel);
+            return 0;
+        }
         checkAlive(tunnel, server);
         exercise(&tunnel, server, port);
         return 0;

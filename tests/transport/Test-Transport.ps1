@@ -16,7 +16,7 @@ function Get-ProbePackage($url, $file, $expected) {
 }
 
 function Invoke-TransportPair([string]$Protocol='swg-test-v1',[string]$Trust='server.crt', [string]$Name='localhost', [string]$Reject='') {
-    $role = if ($Protocol -eq "legacy") {"legacy"} else {"swg-test-v1"}
+    $role = if ($Protocol -eq "wrong-role") {"swg-test-v1"} else {$Protocol}
     Write-Host "Testing $Protocol with $Trust for $Name"
     $id = docker run -d -e "CERTNAME=$Name" -e "ROLE=$role" -p 127.0.0.1::44455/udp -v "${PWD}:/work:ro" --tmpfs /run/probe -w /run/probe gcc:14 bash -ec '
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$CERTNAME" -addext "subjectAltName=DNS:$CERTNAME" -keyout server.key -out server.crt 2>/dev/null
@@ -68,6 +68,7 @@ try {
     if ($LASTEXITCODE) {throw 'Linux build failed'}
     Invoke-TransportPair -Protocol legacy
     Invoke-TransportPair
+    Invoke-TransportPair -Protocol swg-multi-v1
     Invoke-TransportPair -Trust other.crt -Reject '0x80410130'
     Invoke-TransportPair -Name wrong.invalid -Reject '0x8041012a'
     Invoke-TransportPair -Protocol wrong-role -Reject '0x80410007'
