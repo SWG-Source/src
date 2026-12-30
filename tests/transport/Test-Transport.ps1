@@ -1,6 +1,7 @@
 #requires -Version 7.5
 param(
     [Parameter(Mandatory)][string]$Win64Root,
+    [switch]$BuildOnly,
     [string]$VcVars = "$env:ProgramFiles\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 )
 $ErrorActionPreference = 'Stop'
@@ -64,8 +65,9 @@ try {
     cmd.exe /c "call `"$vs`" >nul && cl /nologo /EHsc /Od /std:c++17 /DWIN32 /DNDEBUG /FIstdio.h /Ibuild/native/include /I`"$v`" `"$d/Probe.cpp`" $files /Fe:probe.exe /link build/native/lib/x64/msquic.lib ws2_32.lib winmm.lib" | Select-String 'error|warning'
     if ($LASTEXITCODE) {throw 'Win64 build failed'}
     Copy-Item build/native/bin/x64/msquic.dll . -Force
-    docker run --rm --network none -v "${u}:/udp:ro" -v "${d}:/src:ro" -v "${PWD}:/work" -w /work gcc:14 bash -ec 'dpkg-deb -x linux.deb .; dpkg-deb -x numa.deb .; g++ -std=c++17 -Wno-write-strings -pthread -DNDEBUG -I. -I/udp /src/Probe.cpp /udp/*.cpp usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5 -Wl,-rpath-link,usr/lib/x86_64-linux-gnu -o probe'
+    docker run --rm --network none -v "${u}:/udp:ro" -v "${d}:/src:ro" -v "${PWD}:/work" -w /work gcc:14 bash -ec 'dpkg-deb -x linux.deb .; dpkg-deb -x numa.deb .; g++ -std=c++17 -Wno-write-strings -pthread -DNDEBUG -I. -I/udp /src/Probe.cpp /udp/*.cpp usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5 -Wl,-rpath-link,usr/lib/x86_64-linux-gnu -lcurl -o probe'
     if ($LASTEXITCODE) {throw 'Linux build failed'}
+    if ($BuildOnly) { return }
     Invoke-TransportPair -Protocol legacy
     Invoke-TransportPair
     Invoke-TransportPair -Protocol swg-multi-v1

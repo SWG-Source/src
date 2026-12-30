@@ -43,9 +43,15 @@ On 2026-12-29 with Win64 320e35f52 and Linux server 88214988, the original five 
 
 The tunnel sent full 496-byte frames both ways. The common buffering delay is worth accounting for when measuring login. These small samples do not quantify transport overhead. The loop calls GiveTime and sleeps for 1 ms, which may take longer on Windows. No production timing settings changed.
 
+## Optional authenticated handoff
+
+Use -BuildOnly to produce both executables without running the six standalone cases. In the adjacent swg-accounts checkout, run tests/Identity.ps1 -TransportBuild with the printed temporary directory. See the account README for test requirements. The disposable listener accepts only swg-admission-v1, with a single connection and one reliable, server-initiated stream. The control exchange uses a 64-character challenge, a 64-character one-use ticket and a one-byte success response. The server obtains its challenge and verified identity over a separate loopback connection to the test API.
+
+Both drivers reject early sends and discard incoming game datagrams until admitted. The test requires an exact match for its synthetic account, rejects another challenge and a replay, then runs the same 12-message exchange. The client and listener execute under the identity harness. Do not use this fixture protocol with real accounts. It does not carry a production LoginClientToken or implement character selection.
+
 ## Before game integration
 
-The tests exercise UdpManager directly, without UdpManagerMT, game compression callbacks, a real character or an authenticated player. Only the server certificate is authenticated. No packet capture or load test was performed. The adapter must stay out of production until the following work is complete.
+The six standalone cases exercise UdpManager directly, without UdpManagerMT, game compression callbacks, a real character or an authenticated player. The standalone cases authenticate only the server certificate. No packet capture or load test was performed. The adapter must stay out of production until the following work is complete.
 
 - Bind a fresh account-service admission to each verified QUIC connection independently for login and galaxy entry. Reject all SWG messages before admission.
 - Replace the fixed test slots and finite synthetic address space with production routing. Exercise concurrent shutdown, queue pressure and repeated reconnects under load.

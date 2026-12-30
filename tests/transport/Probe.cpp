@@ -34,6 +34,8 @@ static void requireStatus(QUIC_STATUS s, const char* stage) {
     }
 }
 
+#include "Admission.h"
+
 // Only the outer connections own real sockets. The manager thread owns routing
 // and reclamation. Each QUIC callback has a stable slot until ConnectionClose.
 // Platform helpers supply clock, address conversion and sleep.
@@ -45,6 +47,7 @@ class Tunnel final : public UdpPlatformDriver {
     const QUIC_API_TABLE* api = nullptr;
     HQUIC registration = nullptr, configuration = nullptr, listener = nullptr;
     struct Peer {
+        std::unique_ptr<Admission> admission;
         HQUIC handle = nullptr;
         int route = 0;
         std::atomic<bool> claimed{false}, published{false}, connected{false}, closed{false}, complete{false};
@@ -55,7 +58,9 @@ class Tunnel final : public UdpPlatformDriver {
         bool ready() const { return published && connected && !closed && capacity >= limit; }
         void retire(const QUIC_API_TABLE* api) {
             published = false;
+            if (admission) admission->close();
             if (handle) api->ConnectionClose(handle);
+            admission.reset();
             handle = nullptr;
             incoming.clear();
             connected = closed = complete = false;
@@ -69,6 +74,7 @@ class Tunnel final : public UdpPlatformDriver {
     std::atomic<unsigned> nextRoute{innerPort + 1};
     unsigned cursor = 0;
     bool accepting = false;
+    bool authenticate = false;
     UdpPlatformAddress loopback;
     int localPort = 0;
 
@@ -82,7 +88,11 @@ class Tunnel final : public UdpPlatformDriver {
             t.capacity = event->DATAGRAM_STATE_CHANGED.SendEnabled ?
                 event->DATAGRAM_STATE_CHANGED.MaxSendLength : 0;
             break;
+        case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
+            if (!t.admission) return QUIC_STATUS_INVALID_STATE;
+            return t.admission->accept(event->PEER_STREAM_STARTED.Stream);
         case QUIC_CONNECTION_EVENT_DATAGRAM_RECEIVED: {
+            if (t.admission && !t.admission->admitted) break;
             const auto& data = *event->DATAGRAM_RECEIVED.Buffer;
             if (!t.connected || t.closed || !data.Length || data.Length > limit) break;
             std::lock_guard<std::mutex> guard(t.lock);
@@ -119,7 +129,13 @@ class Tunnel final : public UdpPlatformDriver {
         auto connection = event->NEW_CONNECTION.Connection;
         if (t.nextRoute > 65535) return QUIC_STATUS_CONNECTION_REFUSED;
         for (auto& p : t.peers) {
+            if (t.authenticate && &p != &t.peers.front()) break;
             if (p.claimed.exchange(true)) continue;
+            if (t.authenticate) {
+                p.admission = std::make_unique<Admission>();
+                p.admission->api = t.api;
+                p.admission->initiator = true;
+            }
             // Never recycle an inner address in this listener's lifetime. A
             // delayed send on an old UdpConnection must not reach its successor.
             unsigned route = t.nextRoute.fetch_add(1);
@@ -163,12 +179,17 @@ public:
 
     bool start(bool server, uint16_t port, const char* trust, const char* protocol) {
         accepting = server;
+        authenticate = std::strcmp(protocol, "swg-admission-v1") == 0;
         localPort = server ? innerPort : innerPort + 1;
         loopback.SetAddress("127.0.0.1");
         requireStatus(MsQuicOpen2(&api), "open");
         requireStatus(api->RegistrationOpen(nullptr, &registration), "registration");
         QUIC_BUFFER alpn{uint32_t(std::strlen(protocol)), (uint8_t*)protocol};
         QUIC_SETTINGS settings{};
+        if (authenticate && !server) {
+            settings.IsSet.PeerBidiStreamCount = TRUE;
+            settings.PeerBidiStreamCount = 1;
+        }
         settings.IsSet.DatagramReceiveEnabled = TRUE;
         settings.DatagramReceiveEnabled = TRUE;
         settings.IsSet.MigrationEnabled = TRUE;
@@ -197,6 +218,10 @@ public:
             std::fflush(stdout);
         } else {
             auto& p = peers.front();
+            if (authenticate) {
+                p.admission = std::make_unique<Admission>();
+                p.admission->api = api;
+            }
             p.route = innerPort;
             requireStatus(api->ConnectionOpen(registration, onConnection, &p, &p.handle), "connection");
             auto connection = p.handle;
@@ -204,9 +229,15 @@ public:
             requireStatus(api->ConnectionStart(connection, configuration, QUIC_ADDRESS_FAMILY_INET,
                 "localhost", port), "dial");
         }
-        auto deadline = ClockType::now() + 15s;
+        auto deadline = ClockType::now() + (authenticate && server ? 90s : 15s);
         while ((server || !peers.front().closed) && !ready() && ClockType::now() < deadline) std::this_thread::sleep_for(1ms);
         if (!ready()) return false;
+        if (authenticate) {
+            auto& p = peers.front();
+            check(!SocketSend("early", 5, &loopback, p.route), "pre-admission send accepted");
+            p.admission->exchange(p.handle);
+            check(p.ready(), "disconnected during admission");
+        }
         std::printf("QUIC connected, DATAGRAM capacity %u\n", peers.front().capacity.load());
         return true;
     }
@@ -257,7 +288,8 @@ public:
         for (auto& p : peers) {
             if (p.ready() && p.route == port) { target = &p; break; }
         }
-        if (!target || target->pending >= queueLimit) return false;
+        if (!target || target->pending >= queueLimit ||
+            (target->admission && !target->admission->admitted)) return false;
         if (loseFullFrame && size == limit) { loseFullFrame = false; return true; }
         auto f = new Frame;
         f->buffer = {uint32_t(size), f->bytes};

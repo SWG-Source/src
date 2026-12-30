@@ -82,7 +82,7 @@ Plan a signed, versioned update manifest per operator and channel with separatel
 
 ## Prototype and release gates
 
-The [isolated Windows x64 ↔ Linux x64 harness](../tests/transport/README.md) now exercises both UDP libraries with temporary certificates. No live game changes. Compare the same SWG fixtures through the default and secure drivers before wiring browser login.
+The [isolated Windows x64 ↔ Linux x64 harness](../tests/transport/README.md) now exercises both UDP libraries with temporary certificates. The optional identity test also joins browser sign-in to the encrypted probe for a single synthetic account. This has no live game integration.
 
 | Test | Required result |
 | --- | --- |
