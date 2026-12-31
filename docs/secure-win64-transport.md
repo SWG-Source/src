@@ -1,6 +1,6 @@
 # Phase 2 â€¢ Secure Win64 login and gameplay
 
-Isolated developer integration. Win64 reaches both native listeners directly on loopback. Remote deployment remains experimental. Current operators should use [the existing account configuration](account-service.md). Scope is Win64 and the player-facing listeners on LoginServer and ConnectionServer. Kuat, Win32, server-to-server game links and the existing external authentication adapter remain unchanged.
+Isolated developer integration. Win64 reaches both native listeners directly on loopback. The [two-host Docker test](../tests/transport/docker/README.md) also supports direct LAN access to an isolated galaxy. Current operators should use [the existing account configuration](account-service.md). Scope is Win64 and the player-facing listeners on LoginServer and ConnectionServer. Kuat, Win32, server-to-server game links and the existing external authentication adapter remain unchanged.
 
 ## Decision
 

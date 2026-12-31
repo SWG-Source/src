@@ -1,0 +1,13 @@
+.env*
+*.env
+private/
+tls/
+*.key
+*.crt
+*.pem
+*.csr
+*.ext
+*.srl
+runtime/LoginServer
+runtime/ConnectionServer
+runtime/*.so*

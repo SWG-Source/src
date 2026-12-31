@@ -1,7 +1,11 @@
 // Optional in-process driver for the isolated Win64 and Linux world test.
-// This profile permits only loopback client destinations, with separate ALPNs.
+// Logical game routes stay private. The optional remote profile selects the QUIC wire address only.
 #define NOMINMAX
 #include <msquic.h>
+#include <cstdlib>
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -149,11 +153,13 @@ struct Admission {
         std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy(curl_easy_init(), curl_easy_cleanup);
         auto* h = easy.get();
         std::string result;
+        const char* clientPem = std::getenv("SWG_ACCOUNT_CLIENT_PEM");
         check(h && headers && url.compare(0,8,"https://")==0 &&
             !curl_easy_setopt(h, CURLOPT_URL, url.c_str()) &&
             !curl_easy_setopt(h, CURLOPT_PROXY, "") &&
             !curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L) &&
             !curl_easy_setopt(h, CURLOPT_CAINFO, ca.c_str()) &&
+            (!clientPem || !curl_easy_setopt(h, CURLOPT_SSLCERT, clientPem)) &&
             !curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get()) &&
             !curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str()) &&
             !curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, 4000L) &&
@@ -402,7 +408,21 @@ public:
             p.route=port;
             requireStatus(api->ConnectionOpen(registration,onConnection,&p,&p.handle),"connection");
             p.published=true;
-            requireStatus(api->ConnectionStart(p.handle,configuration,QUIC_ADDRESS_FAMILY_INET,"localhost",uint16_t(port)),"dial");
+            const char* serverName = "localhost";
+            auto networkPort = uint16_t(port);
+#ifdef _WIN32
+            if (auto* ip = std::getenv("SWG_QUIC_IPV4")) {
+                QUIC_ADDR remote{};
+                QuicAddrSetFamily(&remote, QUIC_ADDRESS_FAMILY_INET);
+                check(InetPtonA(AF_INET, ip, &remote.Ipv4.sin_addr) == 1, "remote IPv4");
+                networkPort = world ? 45463 : 45453;
+                QuicAddrSetPort(&remote, networkPort);
+                requireStatus(api->SetParam(p.handle, QUIC_PARAM_CONN_REMOTE_ADDRESS,
+                    sizeof(remote), &remote), "remote address");
+                serverName = "swg-test.invalid";
+            }
+#endif
+            requireStatus(api->ConnectionStart(p.handle,configuration,QUIC_ADDRESS_FAMILY_INET,serverName,networkPort),"dial");
         }
     }
 #ifdef _WIN32
@@ -536,7 +556,7 @@ static unsigned __stdcall connectDesktop(void* context) {
     auto n=GetModuleFileNameA(nullptr,trust,MAX_PATH);
     if (!n || n>=MAX_PATH || !std::strrchr(trust,'\\')) return 1;
     auto* end=std::strrchr(trust,'\\')+1;
-    if (strcpy_s(end,MAX_PATH-size_t(end-trust),"quic-ca.crt")) return 1;
+    if (strcpy_s(end,MAX_PATH-size_t(end-trust),std::getenv("SWG_QUIC_IPV4") ? "quic-remote-ca.crt" : "quic-ca.crt")) return 1;
     std::unique_ptr<SwgDatagramDriver> first(OpenSwgQuic(0,request->input,request->output,trust));
     if (!first) return 2;
     auto* second=OpenSwgQuic(1,request->input,request->output,trust);

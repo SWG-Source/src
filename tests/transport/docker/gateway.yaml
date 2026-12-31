@@ -1,0 +1,14 @@
+name: swg-quic-gateway
+services:
+  gateway:
+    image: nginxinc/nginx-unprivileged:alpine
+    ports:
+      - "${ACCOUNT_IP:?Workstation LAN address}:18443:8443"
+    volumes:
+      - ./gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./tls:/tls:ro
+    networks: [accounts]
+networks:
+  accounts:
+    external: true
+    name: ${ACCOUNT_NETWORK:?Docker network with accounts-api}

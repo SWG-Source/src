@@ -107,7 +107,9 @@ namespace
         request->callback = std::move(callback);
         std::string const url = origin + "/api/v1/game/" + galaxy + "/accounts/" +
             std::to_string(station) + path;
+        const char* clientPem = settings.secure ? std::getenv("SWG_ACCOUNT_CLIENT_PEM") : nullptr;
         if (curl_easy_setopt(easy, CURLOPT_URL, url.c_str()) ||
+            (clientPem && curl_easy_setopt(easy, CURLOPT_SSLCERT, clientPem)) ||
             (settings.secure && !settings.ca.empty() && curl_easy_setopt(easy, CURLOPT_CAINFO, settings.ca.c_str())) ||
             curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request->headers) ||
             curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||

@@ -1,0 +1,37 @@
+name: swg-quic-test
+services:
+  world:
+    build:
+      context: ./runtime
+      args:
+        WORLD_IMAGE: ${WORLD_IMAGE:?Set the PostgreSQL world image}
+    env_file: ${GAME_ENV:?Path to the isolated game role environment}
+    environment:
+      SWG_DATABASE: POSTGRESQL
+      PGHOST: ${TEST_DB:?Isolated database container}
+      PGDATABASE: swg
+      PGUSER: swg
+      SWG_PG_MAJOR: "19"
+      SWG_CLUSTER: swg
+      SWG_PUBLIC_IP: 127.0.0.1
+      SWG_ACCOUNT_CLIENT_PEM: /certs/client.pem
+    extra_hosts:
+      accounts-gateway: ${ACCOUNT_IP:?Workstation LAN address}
+    volumes:
+      - ./private:/certs:ro
+    ports:
+      - "${TEST_IP:?Private host IPv4}:45453:44453/udp"
+      - "${TEST_IP:?Private host IPv4}:45463:44463/udp"
+    networks: [edge, database]
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':ADA5 ' /proc/net/udp* && grep -q ':ADAF ' /proc/net/udp*"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 90s
+    stop_grace_period: 45s
+networks:
+  edge: {}
+  database:
+    external: true
+    name: ${TEST_NETWORK:?Private Docker network for the isolated database}

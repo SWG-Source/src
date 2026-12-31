@@ -1,0 +1,6 @@
+*
+!LoginServer
+!ConnectionServer
+!libmsquic.so.2
+!libnuma.so.1
+!launch.sh
