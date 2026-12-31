@@ -21,6 +21,7 @@
 #include "UdpLibrary.h"
 #ifndef _WIN32
 #include <curl/curl.h>
+#include <fstream>
 #endif
 
 namespace {
@@ -302,7 +303,11 @@ class Tunnel final : public SwgDatagramDriver {
             p.route = int(route);
             p.handle = connection;
             t.api->SetCallbackHandler(connection, reinterpret_cast<void*>(onConnection), &p);
-            auto status = t.api->ConnectionSetConfiguration(connection, t.configuration);
+            QUIC_STATUS status;
+            {
+                std::lock_guard<std::mutex> lock(t.configurationLock);
+                status = t.api->ConnectionSetConfiguration(connection, t.configuration);
+            }
             if (QUIC_FAILED(status)) {
                 p.handle = nullptr;
                 p.claimed = false;
@@ -314,6 +319,45 @@ class Tunnel final : public SwgDatagramDriver {
         return QUIC_STATUS_CONNECTION_REFUSED;
     }
 
+    std::mutex configurationLock;
+#ifndef _WIN32
+    std::thread renewal;
+    static std::string readRevision(const std::string& file) {
+        std::ifstream input(file);
+        std::string revision;
+        input >> revision;
+        return revision;
+    }
+    void watchCertificate(std::string file, std::string active, std::string certPath,
+                          std::string keyPath, const char* protocol, QUIC_SETTINGS settings) {
+        QUIC_BUFFER alpn{uint32_t(std::strlen(protocol)), (uint8_t*)protocol};
+        QUIC_CERTIFICATE_FILE cert{keyPath.c_str(), certPath.c_str()};
+        QUIC_CREDENTIAL_CONFIG credentials{};
+        credentials.Type = QUIC_CREDENTIAL_TYPE_CERTIFICATE_FILE;
+        credentials.CertificateFile = &cert;
+        while (!stopping) {
+            for (int i=0; i<50 && !stopping; ++i) std::this_thread::sleep_for(100ms);
+            if (stopping) break;
+            auto next = readRevision(file);
+            if (next.empty() || next == active) continue;
+            // Build the replacement off the callback thread. Existing connections
+            // retain their original configuration until MsQuic releases them.
+            HQUIC replacement = nullptr;
+            auto status = api->ConfigurationOpen(registration, &alpn, 1, &settings, sizeof(settings),
+                                                  nullptr, &replacement);
+            if (QUIC_SUCCEEDED(status)) status = api->ConfigurationLoadCredential(replacement, &credentials);
+            if (QUIC_SUCCEEDED(status)) {
+                std::lock_guard<std::mutex> lock(configurationLock);
+                std::swap(configuration, replacement);
+                active = next;
+                std::fprintf(stderr, "QUIC %d certificate reloaded\n", outer);
+            } else {
+                std::fprintf(stderr, "QUIC %d certificate reload failed, retaining current credentials\n", outer);
+            }
+            if (replacement) api->ConfigurationClose(replacement);
+        }
+    }
+#endif
     std::mutex access;
     std::atomic<bool> stopping{false};
     std::string base, key, ca;
@@ -345,6 +389,9 @@ public:
     ~Tunnel() override {
         stopping = true;
         if (listener) api->ListenerClose(listener);
+#ifndef _WIN32
+        if (renewal.joinable()) renewal.join();
+#endif
         for (auto& t:workers) if(t.joinable()) t.join();
         for (auto& p:peers) p.retire(api);
         if (configuration) api->ConfigurationClose(configuration);
@@ -391,6 +438,10 @@ public:
             credentials.Flags = QUIC_CREDENTIAL_FLAG_CLIENT | QUIC_CREDENTIAL_FLAG_SET_CA_CERTIFICATE_FILE;
             credentials.CaCertificateFile = trust;
         }
+#ifndef _WIN32
+        const char* revisionFile = server ? std::getenv("SWG_QUIC_REVISION") : nullptr;
+        auto initialRevision = revisionFile ? readRevision(revisionFile) : std::string{};
+#endif
         requireStatus(api->ConfigurationLoadCredential(configuration, &credentials), "credentials");
         if (server) {
             requireStatus(api->ListenerOpen(registration, onListener, this, &listener), "listener");
@@ -399,6 +450,9 @@ public:
             QuicAddrSetPort(&addr, port);
             requireStatus(api->ListenerStart(listener, &alpn, 1, &addr), "listen");
 #ifndef _WIN32
+            if (revisionFile)
+                renewal = std::thread(&Tunnel::watchCertificate, this, std::string(revisionFile),
+                    initialRevision, std::string(certFile), std::string(keyFile), protocol, settings);
             for (unsigned i=0;i<slots;++i) workers[i]=std::thread([this,i]{serve(peers[i]);});
 #endif
         } else {
