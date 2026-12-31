@@ -76,6 +76,7 @@
 #include "sharedFoundation/CrcConstexpr.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 //-----------------------------------------------------------------------
 
@@ -1329,6 +1330,15 @@ LoginServer::onValidateClient(StationId suid, const std::string &username, Clien
             LoginEnumCluster::ClusterData item;
             item.m_clusterId = cle->m_clusterId;
             item.m_clusterName = cle->m_clusterName;
+            // Advertise a per-deployment name without changing database or routing keys.
+            const char* const cluster = std::getenv("SWG_CLUSTER");
+            const char* const label = std::getenv("SWG_CLUSTER_DISPLAY_NAME");
+            if (cluster && label && cle->m_clusterName == cluster) {
+                std::string const display(label);
+                if (!display.empty() && display.size() <= 24 &&
+                    display.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") == std::string::npos)
+                    item.m_clusterName = display;
+            }
             item.m_timeZone = cle->m_timeZone;
             data.push_back(item);
         }

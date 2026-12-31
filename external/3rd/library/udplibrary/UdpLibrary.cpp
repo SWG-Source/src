@@ -849,7 +849,20 @@ UdpManager::PacketHistoryEntry *UdpManager::ActualReceive()
         UdpIpAddress ip;
         int port = 0;
         res = mParams.udpDriver->SocketReceive((char *)mPacketHistory[pos]->mBuffer, mParams.maxRawPacketSize, &ip, &port);
-        if (res <= 0 || res > mParams.maxRawPacketSize || port <= 0 || port > 65535) return 0;
+        if (port <= 0 || port > 65535) return 0;
+        if (res == SwgDatagramDriver::RouteClosed)
+        {
+            // Run callbacks on the normal poll thread, after releasing the driver's lock.
+            UdpConnection *con = AddressGetConnection(ip, port);
+            if (con)
+            {
+                con->AddRef();
+                con->InternalDisconnect(0, UdpConnection::cDisconnectReasonOtherSideTerminated);
+                con->Release();
+            }
+            return 0;
+        }
+        if (res <= 0 || res > mParams.maxRawPacketSize) return 0;
         addr_from.sin_addr.s_addr = ip.GetAddress();
         addr_from.sin_port = htons((ushort)port);
     }

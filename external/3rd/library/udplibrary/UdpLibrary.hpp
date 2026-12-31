@@ -123,6 +123,8 @@ public:
     virtual void SocketClose() = 0;
     virtual int SocketGetLocalPort() = 0;
     virtual bool SocketGetLocalIp(UdpIpAddress*) = 0;
+    // Local driver event only. A positive datagram length can never signal a close.
+    enum { RouteClosed = -2 };
     virtual int SocketReceive(char*, int, UdpIpAddress*, int*) = 0;
     virtual bool SocketSend(const char*, int, const UdpIpAddress*, int) = 0;
     virtual void SocketSendPortAlive(const char*, int, const UdpIpAddress*, int) = 0;

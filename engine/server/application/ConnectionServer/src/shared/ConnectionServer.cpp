@@ -340,6 +340,7 @@ ConnectionServer::addNewClient(ClientConnection *cconn, const NetworkId &oid, Ga
     static const std::string loginTrace("TRACE_LOGIN");
     LOG(loginTrace, ("NewClient(%d, %s, %s)", cconn->getSUID(), oid.getValueString().c_str(), cconn->getAccountName().c_str()));
     NewClient m(oid, cconn->getAccountName(), cconn->getRemoteAddress(), cconn->getIsSecure(), false, cconn->getSUID(), nullptr, cconn->getGameFeatures(), cconn->getSubscriptionFeatures(), cconn->getEntitlementTotalTime(), cconn->getEntitlementEntitledTime(), cconn->getEntitlementTotalTimeSinceLastLogin(), cconn->getEntitlementEntitledTimeSinceLastLogin(), cconn->getBuddyPoints(), cconn->getConsumedRewardEvents(), cconn->getClaimedRewardItems(), cconn->isUsingAdminLogin(), cconn->getCanSkipTutorial(), sendToStarport);
+    REPORT_LOG(true, ("Login handoff: new-client character=%s server=%u\n", oid.getValueString().c_str(), gconn->getGameServerId()));
     gconn->send(m, true);
     // This is the initial gameplay handoff, after validation and duplicate checks.
     if (!cconn->getHasBeenSentToGameServer() && !cconn->isUsingAdminLogin() &&
@@ -365,7 +366,7 @@ void ConnectionServer::dropClient(ClientConnection *conn, const std::string &des
     LOG("CustomerService", ("Login:%s Dropped Reason: %s. Character: %s (%s). Play time: %s. Active play time: %s", ClientConnection::describeAccount(conn).c_str(), description.c_str(), conn->getCharacterName().c_str(), conn->getCharacterId().getValueString().c_str(), conn->getPlayTimeDuration().c_str(), conn->getActivePlayTimeDuration().c_str()));
 
     Client *client = conn->getClient();
-    if (client) {
+    if (client && cs.getClient(client->getNetworkId()) == client) {
         DropClient msg(client->getNetworkId());
         GameConnection *gconn = client->getGameConnection();
         //Don't worry about sending a message to a non-existant game server
@@ -572,7 +573,8 @@ ConnectionServer::receiveMessage(const MessageDispatch::Emitter &source, const M
 
             //Client dropped.  Tell game server if they've logged in.
             Client *client = cconn->getClient();
-            if (client) {
+            // A kick can already have detached this connection. Never drop its successor.
+            if (client && getClient(client->getNetworkId()) == client) {
                 DropClient msg(client->getNetworkId());
                 GameConnection *gconn = client->getGameConnection();
                 //Don't worry about sending a message to a non-existant game server

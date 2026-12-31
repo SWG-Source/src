@@ -231,6 +231,7 @@ class Tunnel final : public SwgDatagramDriver {
     std::array<Peer, slots> peers{};
     std::atomic<unsigned> nextRoute{20000};
     unsigned cursor = 0;
+    std::deque<int> closedRoutes; // guarded by access, route numbers never reused
     bool accepting = false;
     UdpIpAddress loopback;
     int localPort = 0;
@@ -381,6 +382,11 @@ class Tunnel final : public SwgDatagramDriver {
             while (!stopping && !p.complete) std::this_thread::sleep_for(10ms);
             if (stopping) return;
             std::lock_guard<std::mutex> guard(access);
+            if (p.admission && p.admission->admitted)
+            {
+                closedRoutes.push_back(p.route);
+                std::fprintf(stderr, "QUIC %d retired route %d\n", outer, p.route);
+            }
             p.retire(api);
         }
     }
@@ -540,6 +546,12 @@ public:
     bool SocketGetLocalIp(UdpIpAddress* ip) override { *ip = loopback; return true; }
     int SocketReceive(char* out, int size, UdpIpAddress* ip, int* port) override {
         std::lock_guard<std::mutex> routeGuard(access);
+        if (!closedRoutes.empty()) {
+            *ip = loopback;
+            *port = closedRoutes.front();
+            closedRoutes.pop_front();
+            return RouteClosed;
+        }
         for (unsigned i = 0; i < slots; ++i) {
             auto& p = peers[cursor++ % slots];
             if (!p.ready()) continue;
