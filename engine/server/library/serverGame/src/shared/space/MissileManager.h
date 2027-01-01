@@ -13,11 +13,14 @@
 #include "sharedFoundation/NetworkId.h"
 #include "sharedGame/ShipChassisSlotType.h"
 #include <queue>
+#include <set>
 #include <functional>
 
 // ======================================================================
 
 class Missile;
+class ShipObject;
+class Vector;
 
 // ======================================================================
 
@@ -48,12 +51,27 @@ class MissileManager
 	float getTargetAcquisitionAngle(int missileType);
 	
   public:
+	// Only a signed, authoritative M442 station may register a live guard.
+	static bool setOutpostFlakGuard(NetworkId const & defender, NetworkId const & protectedHull,
+		int weapon, int rangeCm);
+	static bool recordOutpostFlak(ShipObject & owner, int weaponIndex, Vector const & position,
+		Vector const & path, float radius, float length, float speed, float elapsedTime, float firstHit, float remainingSeconds);
+
 	static void  install                      ();
 	static void  remove                       ();
 
 	static MissileManager & getInstance       ();
 
   private:
+	friend class Missile;
+	typedef std::map<NetworkId, std::pair<NetworkId, std::pair<int, int> > > Guards;
+	Guards m_guards;
+	std::map<NetworkId, Guards> m_guardsByHull;
+	std::set<int> m_rounds;
+	unsigned long m_preparedFrame;
+	bool m_roundsChanged;
+	void prepareOutpostRounds();
+	void closeOutpostRounds();
 	class QueueSorter : public std::binary_function<std::pair<int, int>, std::pair<int, int>, bool>
 	{
 	  public:

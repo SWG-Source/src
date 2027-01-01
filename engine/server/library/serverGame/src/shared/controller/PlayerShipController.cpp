@@ -9,6 +9,7 @@
 
 #include "serverGame/FirstServerGame.h"
 #include "serverGame/PlayerShipController.h"
+#include "../space/OutpostFlightFeed.h"
 
 #include "serverGame/AiShipBehaviorDock.h"
 #include "serverGame/Chat.h"
@@ -32,8 +33,11 @@
 #include "sharedGame/ShipDynamicsModel.h"
 #include "sharedLog/Log.h"
 #include "sharedMathArchive/TransformArchive.h"
+#include "sharedMathArchive/VectorArchive.h"
 #include "sharedNetworkMessages/MessageQueueDataTransform.h"
 #include "sharedNetworkMessages/MessageQueueGenericValueType.h"
+#include "sharedFoundation/NetworkIdArchive.h"
+#include "sharedNetworkMessages/GenericValueTypeMessage.h"
 #include "sharedNetworkMessages/MessageQueueSpaceMiningSellResource.h"
 #include "sharedNetworkMessages/MessageQueueTeleportAck.h"
 #include "sharedNetworkMessages/ShipUpdateTransformCollisionMessage.h"
@@ -152,6 +156,8 @@ void PlayerShipControllerNamespace::remove()
 PlayerShipController::PlayerShipController(ShipObject * const owner) :
 	ShipController(owner),
 	m_clientToServerLastSyncStamp(0),
+	m_outpostPredictionMask(0),
+	m_outpostCorrectionStamp(0),
 	m_teleportIds(),
 	m_shipAccelRate(owner->getShipActualAccelerationRate(), ConfigServerGame::getShipMoveCheckIntervalMs(), ConfigServerGame::getShipMoveCheckFudgeTimeMs()),
 	m_shipDecelRate(owner->getShipActualDecelerationRate(), ConfigServerGame::getShipMoveCheckIntervalMs(), ConfigServerGame::getShipMoveCheckFudgeTimeMs()),
@@ -221,6 +227,12 @@ void PlayerShipController::setAuthoritative(bool newAuthoritative)
 
 void PlayerShipController::onClientReady()
 {
+	ShipObject * const ship = getShipOwner();
+	if (ship)
+	{
+		ship->resetOutpostFlight();
+		OutpostFlightFeed::sourceChanged(ship->getNetworkId());
+	}
 	m_clientToServerLastSyncStamp = 0;
 	if (getAuthoritative())
 		resyncMovementUpdates();
@@ -230,6 +242,15 @@ void PlayerShipController::onClientReady()
 
 void PlayerShipController::onClientLost()
 {
+	ShipObject * const ship = getShipOwner();
+	if (ship)
+	{
+		// ServerObject clears its Client pointer after this callback.
+		sendOutpostPrediction(*ship, 0);
+		ship->resetOutpostFlight();
+		OutpostFlightFeed::sourceChanged(ship->getNetworkId());
+	}
+	m_outpostPredictionMask = 0;
 	m_yawPosition = 0.f;
 	m_pitchPosition = 0.f;
 	m_rollPosition = 0.f;
@@ -256,14 +277,41 @@ void PlayerShipController::receiveTransform(ShipUpdateTransformMessage const & s
 	{
 		m_clientToServerLastSyncStamp = syncStamp;
 
-		Transform const &transform = shipUpdateTransformMessage.getTransform();
-		Vector const &velocity = shipUpdateTransformMessage.getVelocity();
-		float const speed = velocity.magnitude();
+		Transform transform = shipUpdateTransformMessage.getTransform();
+		Vector velocity = shipUpdateTransformMessage.getVelocity();
+		float speed = velocity.magnitude();
 
+		// Always run ordinary validation on the unmodified report. Clamp
+		// accepted input before it can enter either model or correction state.
+		IGNORE_RETURN(owner->prepareOutpostFlight());
 		if (!checkValidMove(transform, velocity, speed, syncStamp))
-			teleport(m_lastVerifiedTransform, 0);
+		{
+			// A periodic validation snapshot can precede this frame's
+			// envelope. Send the authoritative pose in that case.
+			teleport(owner->hasOutpostFlight() ? owner->getTransform_o2p() : m_lastVerifiedTransform, 0);
+		}
 		else
 		{
+			bool correctPilot = false;
+			if (owner->hasOutpostFlight())
+			{
+				owner->constrainOutpostFlight(transform, velocity);
+				speed = velocity.magnitude();
+				// Compare the incoming pose with that same pose after the
+				// clamp, never with the later latency-compensated model.
+				// Keep normal timing jitter within the movement allowance.
+				Transform const & report = shipUpdateTransformMessage.getTransform();
+				float const grace = std::max(0.f, ConfigServerGame::getShipMoveCheckTimeToleranceSeconds());
+				float const positionBudget = owner->getShipActualSpeedMaximum() * grace;
+				float const directionBudget = owner->getShipActualYprRateMaximum() * grace;
+				correctPilot = (report.getPosition_p() - transform.getPosition_p()).magnitude() > positionBudget
+					|| (report.getLocalFrameK_p() - transform.getLocalFrameK_p()).magnitude() > directionBudget;
+				if (m_lastVerifiedSyncStamp == syncStamp)
+				{
+					m_lastVerifiedTransform = transform;
+					m_lastVerifiedSpeed = speed;
+				}
+			}
 			m_shipDynamicsModel->setTransform(transform);
 			m_shipDynamicsModel->setVelocity(velocity);
 
@@ -297,6 +345,24 @@ void PlayerShipController::receiveTransform(ShipUpdateTransformMessage const & s
 
 			//-- Advance by delta time
 			m_shipDynamicsModel->model(deltaTime, m_yawPosition, m_pitchPosition, m_rollPosition, m_throttlePosition, serverShipObjectInterface);
+			owner->constrainOutpostFlight(*m_shipDynamicsModel);
+
+			// A reliable correction carries velocity too. It neither stops
+			// the ship nor opens a new movement window by teleporting it.
+			if (correctPilot && getAuthoritative() && client && owner->getPilot() &&
+				owner->getPilot() == client->getCharacterObject() && m_outpostPredictionMask != 0 &&
+				m_outpostPredictionMask == owner->outpostFlightMask())
+			{
+				uint32 const stamp = client->getServerSyncStampLong();
+				if (!m_outpostCorrectionStamp || syncStampLongDeltaTime(m_outpostCorrectionStamp, stamp)
+					>= std::max(1, ConfigServerGame::getShipMoveCheckIntervalMs()))
+				{
+					typedef std::pair<NetworkId, std::pair<Transform, Vector> > Correction;
+					Correction const pose(owner->getNetworkId(), std::make_pair(m_shipDynamicsModel->getTransform(), m_shipDynamicsModel->getVelocity()));
+					owner->getClient()->send(GenericValueTypeMessage<Correction>("OutpostFlightPoseV1", pose), true);
+					m_outpostCorrectionStamp = stamp;
+				}
+			}
 
 			DEBUG_REPORT_LOG(ms_logHandleNetUpdateTransform, ("PlayerShipController::handleNetUpdateTransform[%s]: %1.2f\n", owner->getNetworkId().getValueString().c_str(), m_throttlePosition));
 		}
@@ -478,8 +544,14 @@ float PlayerShipController::realAlter(float const elapsedTime)
 		}
 
 		//-- Update flight model
+		IGNORE_RETURN(owner->prepareOutpostFlight());
+		// The ordinary shared maxima supply the actual limits. Only the
+		// pilot needs to know which combined constraints to predict. Wait
+		// for the controller's initial movement acknowledgement first.
+		sendOutpostPrediction(*owner, owner->outpostFlightMask());
 		ServerShipObjectInterface const serverShipObjectInterface(owner);
 		m_shipDynamicsModel->model(elapsedTime, m_yawPosition, m_pitchPosition, m_rollPosition, m_throttlePosition, serverShipObjectInterface);
+		owner->constrainOutpostFlight(*m_shipDynamicsModel);
 
 		// Correct the final model position, including extrapolation between pilot updates.
 		if (getAuthoritative() && !ServerWorld::isSpaceScene() && owner->isPlayerShip() &&
@@ -565,8 +637,30 @@ void PlayerShipController::handleTeleportAck(int sequenceId)
 
 // ----------------------------------------------------------------------
 
+void PlayerShipController::sendOutpostPrediction(ShipObject &ship, int const mask)
+{
+	if (mask == m_outpostPredictionMask || !getAuthoritative())
+		return;
+	Client * const client = ship.getClient();
+	if (!client)
+		return;
+	if (mask != 0)
+	{
+		CreatureObject const * const pilot = ship.getPilot();
+		if (isTeleporting() || !pilot || pilot != client->getCharacterObject())
+			return;
+	}
+	typedef std::pair<NetworkId, int32> Prediction;
+	client->send(GenericValueTypeMessage<Prediction>("OutpostFlightV1", Prediction(ship.getNetworkId(), mask)), true);
+	m_outpostPredictionMask = mask;
+	m_outpostCorrectionStamp = 0;
+}
+
+// ----------------------------------------------------------------------
+
 void PlayerShipController::resyncMovementUpdates()
 {
+	m_outpostPredictionMask = 0;
 	// We resync updates by doing a fake teleport, giving a negative
 	// sequence so the client does not actually do the movement.
 	// This locks out movement updates until the teleport is acknowledged.

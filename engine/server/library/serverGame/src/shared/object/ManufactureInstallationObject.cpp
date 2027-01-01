@@ -28,6 +28,9 @@
 #include "serverGame/ServerManufactureInstallationObjectTemplate.h"
 #include "serverGame/ServerUniverse.h"
 #include "serverGame/ServerWorld.h"
+#include "serverScript/GameScriptObject.h"
+#include "serverScript/JavaLibrary.h"
+#include "serverScript/ScriptParameters.h"
 #include "serverUtility/ServerClock.h"
 #include "sharedDebug/Profiler.h"
 #include "sharedFoundation/ConstCharCrcLowerString.h"
@@ -41,6 +44,8 @@
 #include "sharedObject/NetworkIdManager.h"
 #include "sharedObject/ObjectTemplateList.h"
 #include "sharedObject/SlotId.h"
+#include <atomic>
+#include <map>
 #include "sharedObject/SlotIdManager.h"
 #include "sharedObject/SlottedContainer.h"
 #include "sharedObject/VolumeContainer.h"
@@ -70,6 +75,42 @@ const static std::string OBJVAR_QA_NO_FACTORY("crafting_qa.noFactory");
 
 namespace ManufactureInstallationObjectNamespace
 {
+	// An enrolled factory is reserved even if its board, signing data or
+	// script VM is unavailable. All ordinary installations keep stock logic.
+	bool factoryReserved(ManufactureInstallationObject const & station)
+	{
+		return station.getObjVars().hasItem("outpost.social.factory.entry");
+	}
+
+	unsigned long long nextFactoryRun()
+	{
+		// Tasks are process-local. A reloaded station or resumed batch must
+		// never spend a task retained from an earlier activation.
+		static std::atomic<unsigned long long> generation(0);
+		return ++generation;
+	}
+
+	bool factoryApproval(ManufactureInstallationObject const & station,
+		char const * action, NetworkId const & plan, NetworkId const & related, int count)
+	{
+		GameScriptObject const * const scripts = station.getScriptObject();
+		char const * const board = "outpost.systems.social_board";
+		char const * const handler = "outpostFactoryGate";
+		JavaLibrary * const java = JavaLibrary::instance();
+		if (!station.isAuthoritative() || !java || !scripts || !GameScriptObject::isScriptingEnabled()
+			|| GameScriptObject::isScriptingPaused() || !scripts->hasScript(board)
+			|| !scripts->hasScript("structure.manufacture.manufacture") || !scripts->hasFunction(handler))
+			return false;
+		ScriptParams params;
+		params.addParam(action);
+		params.addParam(plan);
+		params.addParam(related);
+		params.addParam(count);
+		// The VM prepends the station ID. Describe only the four explicit arguments.
+		// Missing scripts and VM errors may default to SCRIPT_CONTINUE.
+		return java->runScript(station.getNetworkId(), board, handler, "sOOi", params) == 178;
+	}
+
 	#define MAKE_STRING_ID(a, b) const StringId b(#a,#b);
 
 	namespace StringIds
@@ -118,13 +159,14 @@ using namespace ManufactureInstallationObjectNamespace;
 class ManufactureInstallationObject::TaskManufactureObject : public NonCriticalTaskQueue::TaskRequest
 {
 public:
-	TaskManufactureObject          (const CachedNetworkId & manfInstallation);
+	TaskManufactureObject          (const CachedNetworkId & manfInstallation, unsigned long long run);
 	virtual ~TaskManufactureObject ();
 	virtual bool run               ();
 	
 private:
 	
 	CachedNetworkId m_manfInstallation;
+	unsigned long long m_run;
 	
 private:
 	TaskManufactureObject            (const TaskManufactureObject&);
@@ -135,7 +177,8 @@ private:
 
 ManufactureInstallationObject::ManufactureInstallationObject(const ServerManufactureInstallationObjectTemplate* newTemplate) :
 	InstallationObject(newTemplate),
-	m_currentCrate(CachedNetworkId::cms_cachedInvalid)
+	m_currentCrate(CachedNetworkId::cms_cachedInvalid),
+	m_factoryRun(0)
 {
 //	addMembersToPackages();
 }
@@ -167,6 +210,15 @@ void ManufactureInstallationObject::initializeFirstTimeObject()
 void ManufactureInstallationObject::endBaselines()
 {
 	InstallationObject::endBaselines();
+	if (isAuthoritative() && factoryReserved(*this))
+	{
+		// Require a cold load with the paired server before a board can
+		// move a schematic. A Java-only installation cannot opt itself in.
+		if (getScriptObject())
+			getScriptObject()->setScriptVar("outpost.social.factory.protocol", 178);
+		if (isActive())
+			m_factoryRun = nextFactoryRun();
+	}
 
 	// if we are active, make sure we have the right data
 	if (isAuthoritative() && isActive())
@@ -393,6 +445,9 @@ bool ManufactureInstallationObject::addSchematic(ManufactureSchematicObject & sc
 	{
 		if (isActive())
 			return false;
+		if (factoryReserved(*this) && (schematic.getItemsPerContainer() != 1
+			|| !factoryApproval(*this, "load", schematic.getNetworkId(), getNetworkId(), schematic.getCount())))
+			return false;
 
 		// make sure the schematic is of a type that can be used in this station
 		if ((schematic.getCategory() & getValidSchematicTypes()) == 0)
@@ -425,6 +480,20 @@ bool ManufactureInstallationObject::addSchematic(ManufactureSchematicObject & sc
 
 // ----------------------------------------------------------------------
 
+// Check the generic container route too. A normal batch places its finished
+// tangible in another factory slot before transferring it into the hopper.
+int ManufactureInstallationObject::onContainerAboutToGainItem(ServerObject & item, ServerObject * transferer)
+{
+	if (isAuthoritative() && isInitialized() && factoryReserved(*this))
+	{
+		ManufactureSchematicObject const * const plan = item.asManufactureSchematicObject();
+		if (plan && (isActive() || plan->getItemsPerContainer() != 1
+			|| !factoryApproval(*this, "load", item.getNetworkId(), getNetworkId(), plan->getCount())))
+			return Container::CEC_BlockedByDestinationContainer;
+	}
+	return InstallationObject::onContainerAboutToGainItem(item, transferer);
+}
+
 /**
  * Shuts down station if we are losing our schematic.
  */
@@ -436,6 +505,10 @@ bool ManufactureInstallationObject::onContainerAboutToLoseItem(ServerObject * de
 		const ManufactureSchematicObject * const schematic = getSchematic();
 		if (schematic != nullptr && schematic->getNetworkId() == item.getNetworkId())
 		{
+			if (factoryReserved(*this) && !item.isBeingDestroyed() && !isBeingDestroyed()
+				&& (isActive() || !destination || !factoryApproval(*this, "return",
+					item.getNetworkId(), destination->getNetworkId(), schematic->getCount())))
+				return false;
 			isSchematic = true;
 			if (isActive())
 			{
@@ -548,6 +621,14 @@ float ManufactureInstallationObject::getTimePerObject() const
  */
 void ManufactureInstallationObject::activate(const NetworkId &actorId)
 {
+	bool const reserved = isAuthoritative() && factoryReserved(*this);
+	if (reserved)
+	{
+		ManufactureSchematicObject const * const plan = getSchematic();
+		if (isActive() || !plan || plan->getItemsPerContainer() != 1
+			|| !factoryApproval(*this, "start", plan->getNetworkId(), getNetworkId(), plan->getCount()))
+			return;
+	}
 	if (isAuthoritative() && !isActive())
 	{
 		if (getSchematic() == nullptr)
@@ -561,6 +642,7 @@ void ManufactureInstallationObject::activate(const NetworkId &actorId)
 
 	if (isActive())
 	{
+		m_factoryRun = reserved ? nextFactoryRun() : 0;
 		setTickCount(static_cast<float>(ServerClock::getInstance().getGameTimeSeconds()));
 		setObjVarItem(OBJVAR_NUM_ITEMS, 0);
 
@@ -707,7 +789,7 @@ void ManufactureInstallationObject::harvest()
 				return;
 			while (deltaTime >= timePerObject && maxItemCount > 0)
 			{
-				NonCriticalTaskQueue::getInstance().addTask(new TaskManufactureObject(CachedNetworkId(*this)));
+				NonCriticalTaskQueue::getInstance().addTask(new TaskManufactureObject(CachedNetworkId(*this), m_factoryRun));
 				deltaTime -= timePerObject;
 				--maxItemCount;
 			}
@@ -732,6 +814,12 @@ void ManufactureInstallationObject::harvest()
  * @return true on success, false if the object couldn't be created
  */
 bool ManufactureInstallationObject::createObject(bool testOnly)
+{
+	// Controller creation requests have no elapsed-time task.
+	return createScheduledObject(testOnly, 0);
+}
+
+bool ManufactureInstallationObject::createScheduledObject(bool testOnly, unsigned long long run)
 {
 	static const SlotId newObjectSlotId(SlotIdManager::findSlotId(NEW_OBJECT_SLOT_NAME));
 
@@ -769,6 +857,13 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 		return false;
 	}
 	
+	bool const reserved = factoryReserved(*this);
+	int const before = schematic->getCount();
+	NetworkId const plan = schematic->getNetworkId();
+	if (reserved && (testOnly || !run || run != m_factoryRun || !isActive()
+		|| schematic->getItemsPerContainer() != 1
+		|| !factoryApproval(*this, "make", plan, getNetworkId(), before)))
+		return false;
 	ServerObject * inputHopper = getInputHopper();
 	if (inputHopper == nullptr)
 	{
@@ -831,6 +926,27 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 	// remove ingredients from the input hopper and add them to the manufacturing
 	// schematic
 	IngredientVector ingredients;
+	// Stock extraction removes raw resources as it examines each slot.
+	// Reserve quantities first so a missing later part cannot spend an
+	// earlier resource slot on an enrolled station. Preserve slot order
+	// and exact resource types when the real extraction runs below.
+	std::map<NetworkId, long long> available;
+	std::vector<std::pair<NetworkId, int> > resources;
+	if (reserved)
+	{
+		VolumeContainer * const hopper = ContainerInterface::getVolumeContainer(*inputHopper);
+		if (!hopper)
+			return false;
+		for (ContainerIterator position = hopper->begin(); position != hopper->end(); ++position)
+		{
+			Container::ContainedItem const & item = *position;
+			ResourceContainerObject * const crate = dynamic_cast<ResourceContainerObject *>(item.getObject());
+			if (crate && !crate->isBeingDestroyed() && crate->getQuantity() > 0)
+				available[crate->getResourceTypeId()] += crate->getQuantity();
+		}
+		if (!factoryApproval(*this, "prepare", plan, getNetworkId(), before))
+			return false;
+	}
 	Crafting::IngredientSlot slot;
 	Crafting::Ingredients::const_iterator ingredientIter;
 	int slotCount = schematic->getSlotsCount();
@@ -911,7 +1027,15 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 			else if (slot.ingredientType == Crafting::IT_resourceType ||
 				slot.ingredientType == Crafting::IT_resourceClass)
 			{
-				if (transferResourceTypeToSchematic(*inputHopper, *schematic,
+				if (reserved)
+				{
+					long long & stock = available[ingredientId];
+					if (stock < ingredientCount)
+						break;
+					stock -= ingredientCount;
+					resources.push_back(std::make_pair(ingredientId, ingredientCount));
+				}
+				else if (transferResourceTypeToSchematic(*inputHopper, *schematic,
 					ingredientId, ingredientCount) == NetworkId::cms_invalid)
 				{
 					break;
@@ -985,6 +1109,8 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 	{
 		restoreIngredients(ingredients);
 		schematic->clearSlotSources();
+		if (reserved)
+			IGNORE_RETURN(factoryApproval(*this, "blocked", plan, getNetworkId(), before));
 		return false;
 	}
 	else
@@ -992,9 +1118,31 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 		if (testOnly)
 			return true;
 
+		// Confirm the reservation again before destructive extraction.
+		// A later failure requires reconciliation and cannot be auto-retried.
+		if (reserved && (!isActive() || !factoryReserved(*this) || run != m_factoryRun
+			|| getSchematic() != schematic || schematic->getCount() != before
+			|| schematic->getItemsPerContainer() != 1
+			|| !factoryApproval(*this, "consume", plan, getNetworkId(), before)))
+		{
+			restoreIngredients(ingredients);
+			schematic->clearSlotSources();
+			return false;
+		}
+		for (auto const & resource : resources)
+		{
+			if (transferResourceTypeToSchematic(*inputHopper, *schematic,
+				resource.first, resource.second) == NetworkId::cms_invalid)
+			{
+				restoreIngredients(ingredients);
+				schematic->clearSlotSources();
+				return false;
+			}
+		}
 		destroyIngredients(ingredients);
 	}
 	
+	NetworkId delivered;
 	if (schematic->getItemsPerContainer() == 1)
 	{
 		TangibleObject * object = safe_cast<TangibleObject *>(schematic->
@@ -1018,6 +1166,8 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 		
 			return false;
 		}
+		if (reserved && !object->isBeingDestroyed() && ContainerInterface::getContainedByObject(*object) == outputHopper)
+			delivered = object->getNetworkId();
 	}
 	else
 	{
@@ -1063,8 +1213,18 @@ bool ManufactureInstallationObject::createObject(bool testOnly)
 	else
 		schematic->clearSlotSources();
 
+	if (reserved)
+	{
+		// Neither an attempted manufacture nor an unrelated hopper item
+		// certifies delivery. Require the decrement and final destruction.
+		bool const finalUnit = before == 1;
+		return delivered != NetworkId::cms_invalid && schematic->getCount() == before - 1
+			&& finalUnit == schematic->isBeingDestroyed() && (!finalUnit || !isActive())
+			&& factoryReserved(*this) && run == m_factoryRun
+			&& factoryApproval(*this, "deliver", plan, delivered, before);
+	}
 	return true;
-}	// ManufactureInstallationObject::createObject
+}	// ManufactureInstallationObject::createScheduledObject
 
 // ----------------------------------------------------------------------
 
@@ -1521,9 +1681,10 @@ FactoryObject * ManufactureInstallationObject::makeNewCrate(const ManufactureSch
  * Class constructor.
  */
 ManufactureInstallationObject::TaskManufactureObject::TaskManufactureObject(
-	const CachedNetworkId & manfInstallation) :
+	const CachedNetworkId & manfInstallation, unsigned long long run) :
 	NonCriticalTaskQueue::TaskRequest(),
-	m_manfInstallation(manfInstallation)
+	m_manfInstallation(manfInstallation),
+	m_run(run)
 {
 }	// TaskManufactureObject::TaskManufactureObject
 
@@ -1550,7 +1711,11 @@ bool ManufactureInstallationObject::TaskManufactureObject::run()
 	if (manfInst == nullptr || !manfInst->isActive())
 		return true;
 
-	if (!manfInst->createObject())
+	if (m_run != manfInst->m_factoryRun || (m_run != 0) != factoryReserved(*manfInst))
+		return true;
+	if (m_run && !manfInst->isAuthoritative())
+		return true;
+	if (!manfInst->createScheduledObject(false, m_run))
 	{
 		manfInst->setTickCount(0);	// to avoid recursion
 		manfInst->deactivate();

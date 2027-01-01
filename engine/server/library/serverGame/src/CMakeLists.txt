@@ -632,6 +632,8 @@ set(SHARED_SOURCES
 	shared/space/MiningAsteroidController.h
 	shared/space/NebulaManagerServer.cpp
 	shared/space/NebulaManagerServer.h
+	shared/space/OutpostFlightFeed.cpp
+	shared/space/OutpostFlightFeed.h
 	shared/space/ProjectileManager.cpp
 	shared/space/ProjectileManager.h
 	shared/space/ServerAsteroidManager.cpp

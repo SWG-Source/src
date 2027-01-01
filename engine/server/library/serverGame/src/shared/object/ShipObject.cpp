@@ -7,6 +7,8 @@
 
 #include "serverGame/FirstServerGame.h"
 #include "serverGame/ShipObject.h"
+#include "../space/OutpostFlightFeed.h"
+#include "OutpostFlightState.h"
 
 #include "UnicodeUtils.h"
 #include "serverGame/AiShipController.h"
@@ -39,7 +41,11 @@
 #include "serverGame/ShipController.h"
 #include "serverGame/TriggerVolume.h"
 #include "serverScript/GameScriptObject.h"
+#include "serverScript/JavaLibrary.h"
 #include "serverScript/ScriptParameters.h"
+#include "serverUtility/ServerClock.h"
+#include "sharedFoundation/Clock.h"
+#include "sharedGame/ShipDynamicsModel.h"
 #include "sharedFoundation/BitArray.h"
 #include "sharedFoundation/ConfigFile.h"
 #include "sharedFoundation/ConstCharCrcLowerString.h"
@@ -371,7 +377,8 @@ ShipObject::ShipObject(ServerShipObjectTemplate const *newTemplate) :
 	m_boosterAvailableTimer(new Timer(0.0f)),
 	m_fastestWeaponProjectileSpeed(0.0f),
 	m_triggerVolumeEntered(),
-	m_atmosphericControlRestoreSecondsRemaining(0.0f)
+	m_atmosphericControlRestoreSecondsRemaining(0.0f),
+	m_outpostFlight(nullptr)
 {
 	m_weaponRefireTimers = new Timer[ShipChassisSlotType::cms_numWeaponIndices];
 
@@ -409,6 +416,7 @@ ShipObject::~ShipObject()
 {
 	//-- This must be the first line in the destructor to invalidate any watchers watching this object
 	nullWatchers();
+	resetOutpostFlight();
 
 	// A ship should have been removed from every trigger volume before destruction.
 	// Clean up any stale memberships so a volume cannot retain a dangling pointer.
@@ -525,6 +533,8 @@ void ShipObject::endBaselines()
 
 void ShipObject::virtualOnSetAuthority()
 {
+	resetOutpostFlight();
+	OutpostFlightFeed::sourceChanged(getNetworkId());
 	if (isPlayerShip())
 		m_guildId = GuildInterface::getGuildId(getOwnerId());
 	TangibleObject::virtualOnSetAuthority();
@@ -547,6 +557,9 @@ void ShipObject::virtualOnSetAuthority()
 
 void ShipObject::virtualOnReleaseAuthority()
 {
+	resetOutpostFlight();
+	IGNORE_RETURN(MissileManager::setOutpostFlakGuard(getNetworkId(), NetworkId::cms_invalid, 0, 0));
+	OutpostFlightFeed::sourceChanged(getNetworkId());
 	m_atmosphericControlRestoreSecondsRemaining = 0.0f;
 	logAtmosphericFlightLifecycle("authority-released");
 
@@ -583,6 +596,9 @@ void ShipObject::onAddedToWorld()
 
 void ShipObject::onRemovingFromWorld()
 {
+	resetOutpostFlight();
+	IGNORE_RETURN(MissileManager::setOutpostFlakGuard(getNetworkId(), NetworkId::cms_invalid, 0, 0));
+	OutpostFlightFeed::sourceChanged(getNetworkId());
 	if (isPlayerShip() && !ServerWorld::isSpaceScene())
 	{
 		CreatureObject const * const pilot = getPilot();
@@ -1101,6 +1117,10 @@ float ShipObject::alter(float const elapsedTime)
 			m_timeSinceLastPowerPulse -= ms_powerPulsePeriodSecs;
 		}
 
+		// Capture the live frame before queuing any costs or integrating
+		// input. A packet received earlier may already own this sample.
+		IGNORE_RETURN(prepareOutpostFlight());
+
 		//-- fire all queued shots
 		if (!m_fireShotQueue->empty())
 		{
@@ -1146,8 +1166,10 @@ float ShipObject::alter(float const elapsedTime)
 			m_shipActualRollAccelerationRate    = computeShipActualRollAccelerationRate();
 
 			{
-				float const pitchRateMaximum = computeShipActualPitchRateMaximum();
-				float const yawRateMaximum = computeShipActualYawRateMaximum();
+				float const pitchRateMaximum = m_outpostFlight && m_outpostFlight->steering ?
+					std::min(m_outpostFlight->turn, computeShipActualPitchRateMaximum()) : computeShipActualPitchRateMaximum();
+				float const yawRateMaximum = m_outpostFlight && m_outpostFlight->steering ?
+					std::min(m_outpostFlight->turn, computeShipActualYawRateMaximum()) : computeShipActualYawRateMaximum();
 				float const rollRateMaximum = computeShipActualRollRateMaximum();
 				if (   pitchRateMaximum != m_shipActualPitchRateMaximum.get()
 				    || yawRateMaximum != m_shipActualYawRateMaximum.get()
@@ -1162,7 +1184,8 @@ float ShipObject::alter(float const elapsedTime)
 			}
 
 			{
-				float const speedMaximum = computeShipActualSpeedMaximum();
+				float const speedMaximum = m_outpostFlight && m_outpostFlight->foils ?
+					std::min(m_outpostFlight->speed, computeShipActualSpeedMaximum()) : computeShipActualSpeedMaximum();
 				if (speedMaximum != m_shipActualSpeedMaximum.get())
 				{
 					m_shipActualSpeedMaximum = speedMaximum;
@@ -1335,6 +1358,166 @@ void ShipObject::findAllPassengers(std::vector<CreatureObject *> & passengers, b
 
 // ----------------------------------------------------------------------
 
+void ShipObject::resetOutpostFlight()
+{
+	delete m_outpostFlight;
+	m_outpostFlight = nullptr;
+}
+
+int ShipObject::outpostFlightMask() const
+{
+	if (!m_outpostFlight)
+		return 0;
+	return (m_outpostFlight->foils ? 1 : 0) | (m_outpostFlight->steering ? 2 : 0);
+}
+
+// A trusted relocation replaces the frame origin. It never gives a second
+// turn allowance. A rejected pilot report returns to the existing origin.
+void ShipObject::reanchorOutpostFlight(Transform const &goal)
+{
+	OutpostFlightFeed::warped(getNetworkId());
+	if (m_outpostFlight && m_outpostFlight->current && m_outpostFlight->anchor != goal)
+	{
+		m_outpostFlight->anchor = goal;
+		m_outpostFlight->turn = 0.f;
+	}
+}
+
+// The native ship owns the interval, pose and unmodified equipment limits.
+// Only a local, attached listener may narrow these. runScript copies the
+// explicitly modifiable outputs back on SCRIPT_CONTINUE. Sentinels protect
+// against a missing method which also returns CONTINUE in the stock loader.
+bool ShipObject::prepareOutpostFlight(int const weaponIndex) const
+{
+	bool const foils = getObjVars().hasItem("outpost.motion.M420");
+	bool const steering = getObjVars().hasItem("outpost.motion.M433");
+	if ((!foils && !steering) || !ServerWorld::isSpaceScene())
+	{
+		if (m_outpostFlight)
+		{
+			delete m_outpostFlight;
+			m_outpostFlight = nullptr;
+		}
+		return true;
+	}
+	if (!foils && weaponIndex >= 0)
+		return true;
+	if (!isAuthoritative() || !isInWorld())
+		return false;
+	if (!m_outpostFlight)
+		m_outpostFlight = new OutpostFlightState;
+	OutpostFlightState &state = *m_outpostFlight;
+	if (state.busy)
+		return false;
+
+	uint32 const frame = ServerClock::getInstance().getServerFrame();
+	bool const fresh = !state.current || frame != state.frame;
+	bool const reset = !state.current || (fresh && frame - state.frame != 1u);
+	if (fresh)
+	{
+		state.anchor = getTransform_o2p();
+		state.frame = frame;
+		state.elapsed = Clock::frameTime();
+		if (!std::isfinite(state.elapsed) || state.elapsed < 0.f)
+			state.elapsed = 0.f;
+		state.current = true;
+	}
+	std::string foilEntry;
+	std::string turnEntry;
+	if (foils)
+		IGNORE_RETURN(getObjVars().getItem("outpost.motion.M420", foilEntry));
+	if (steering)
+		IGNORE_RETURN(getObjVars().getItem("outpost.motion.M433", turnEntry));
+	bool const sameDriveFrame = !fresh && state.foils;
+	bool const initializeDrive = reset || !state.foils || state.foilEntry != foilEntry;
+	bool const initializeTurn = reset || state.restartTurn || !state.steering || state.turnEntry != turnEntry;
+	state.foils = foils;
+	state.steering = steering;
+	state.foilEntry = foilEntry;
+	state.turnEntry = turnEntry;
+
+	GameScriptObject const * const scripts = getScriptObject();
+	JavaLibrary * const java = JavaLibrary::instance();
+	if (!isInitialized() || !scripts || !java || GameScriptObject::isScriptingPaused()
+		|| !scripts->hasScript("outpost.motion.flight"))
+	{
+		state.speed = state.turn = 0.f;
+		state.interruptions = 1;
+		state.restartTurn = true;
+		return false;
+	}
+	bool allow = true;
+	float const maximum = computeShipActualSpeedMaximum();
+	state.busy = true;
+	if (foils)
+	{
+		ScriptParams args;
+		args.addParam(initializeDrive ? 1 : state.interruptions);
+		state.interruptions = 0;
+		args.addParam(weaponIndex);
+		args.addParam(maximum);
+		args.addParam(state.elapsed);
+		args.addParam(-1.f);
+		args.addParam(-1);
+		int const reply = java->runScript(getNetworkId(), "outpost.motion.flight", "outpostFoils", "iifff*i*", args);
+		float const speed = args.getFloatParam(4);
+		int const permission = args.getIntParam(5);
+		bool const valid = reply == SCRIPT_CONTINUE && std::isfinite(speed) && speed >= 0.f
+			&& speed <= maximum && (permission == 0 || permission == 1);
+		state.speed = !valid ? 0.f : sameDriveFrame ? std::min(speed, state.speed) : speed;
+		if (!valid)
+			state.interruptions = 1;
+		allow = valid && permission == 1;
+	}
+	if (steering && (fresh || initializeTurn))
+	{
+		float const yaw = computeShipActualYawRateMaximum();
+		float const pitch = computeShipActualPitchRateMaximum();
+		ScriptParams args;
+		args.addParam(initializeTurn ? 1 : 0);
+		args.addParam(foils ? state.speed : maximum);
+		args.addParam(yaw);
+		args.addParam(pitch);
+		args.addParam(state.elapsed);
+		args.addParam(-1.f);
+		int const reply = java->runScript(getNetworkId(), "outpost.motion.flight", "outpostTurnRate", "ifffff*", args);
+		float const turn = args.getFloatParam(5);
+		bool const valid = reply == SCRIPT_CONTINUE && std::isfinite(turn) && turn >= 0.f &&
+			turn <= yaw && turn <= pitch;
+		state.turn = valid ? turn : 0.f;
+		state.restartTurn = !valid;
+	}
+	state.busy = false;
+	return allow;
+}
+
+void ShipObject::constrainOutpostFlight(Transform &transform, Vector &velocity) const
+{
+	if (m_outpostFlight && m_outpostFlight->current)
+		m_outpostFlight->constrain(transform, velocity);
+}
+
+void ShipObject::constrainOutpostFlight(ShipDynamicsModel &model) const
+{
+	if (!m_outpostFlight || !m_outpostFlight->current)
+		return;
+	Transform pose = model.getTransform();
+	Vector velocity = model.getVelocity();
+	m_outpostFlight->constrain(pose, velocity);
+	model.setTransform(pose);
+	if (velocity != model.getVelocity())
+		model.setVelocity(velocity);
+	if (m_outpostFlight->steering)
+	{
+		Vector rates(model.getYawRate(), model.getPitchRate(), 0.f);
+		if (OutpostFlightState::limit(rates, m_outpostFlight->turn))
+		{
+			model.setYawRate(rates.x);
+			model.setPitchRate(rates.y);
+		}
+	}
+}
+
 bool ShipObject::hasWings() const
 {
 	return getLocalFlag(LocalObjectFlags::ShipObject_HasWings);
@@ -1348,6 +1531,12 @@ bool ShipObject::wingsOpened() const
 }
 
 // ----------------------------------------------------------------------
+
+void ShipObject::interruptOutpostFoils()
+{
+	if (m_outpostFlight)
+		m_outpostFlight->interruptions = 1;
+}
 
 void ShipObject::openWings()
 {
@@ -1799,7 +1988,7 @@ bool ShipObject::canFireShot(int const weaponIndex) const
 	if (!m_weaponRefireTimers[weaponIndex].isExpired())
 		return false;
 
-	return true;
+	return prepareOutpostFlight(weaponIndex);
 }
 
 // ----------------------------------------------------------------------
@@ -1956,6 +2145,8 @@ void ShipObject::setInstalledDroidControlDevice(NetworkId const & droidControlDe
 
 void ShipObject::setPilotLookAtTarget(const NetworkId& id)
 {
+	if (getPilotLookAtTarget() != id)
+		OutpostFlightFeed::focusChanged(getNetworkId());
 	if(isAuthoritative())
 	{
 		m_pilotLookAtTarget.set(id);
@@ -1978,6 +2169,8 @@ void ShipObject::setPilotLookAtTarget(const NetworkId& id)
 
 void ShipObject::setLookAtTargetFromPilot(const NetworkId& id)
 {
+	if (getPilotLookAtTarget() != id)
+		OutpostFlightFeed::focusChanged(getNetworkId());
 	if(isAuthoritative())
 	{
 		m_pilotLookAtTarget.set(id);

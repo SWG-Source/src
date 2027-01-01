@@ -7,6 +7,7 @@
 //========================================================================
 
 #include "serverGame/FirstServerGame.h"
+#include "../space/OutpostFlightFeed.h"
 #pragma warning(disable : 4100 4514)
 #include "serverGame/CreatureObject.h"
 
@@ -2596,6 +2597,14 @@ void CreatureObject::setupInventory()
 
 }
 
+// A changed value that later returns to its old value still revokes this offer.
+static void invalidateOutpostFit(CreatureObject & wearer)
+{
+	if (wearer.isAuthoritative() && wearer.isPlayerControlled() && wearer.getObjVars().hasItem("outpost.fitPermit"))
+		wearer.removeObjVarItem("outpost.fitPermit");
+}
+
+
 //-----------------------------------------------------------------------
 
 /**
@@ -2606,6 +2615,7 @@ void CreatureObject::setupSkillData()
 	if (isAuthoritative())
 	{
 		// clear out our current skill related data
+		invalidateOutpostFit(*this);
 		m_modMap.clear();
 		if (isPlayerControlled())
 		{
@@ -3266,6 +3276,7 @@ const int CreatureObject::getEnhancedModValueUncapped(const std::string & modNam
 
 void CreatureObject::setModValue(const std::string & modName, const int value)
 {
+	invalidateOutpostFit(*this);
 	if(isAuthoritative())
 	{
 		int oldBonus = 0;
@@ -3320,6 +3331,7 @@ void CreatureObject::addModValue(const std::string & modName, const int value, b
  */
 void CreatureObject::addModBonus(const std::string & modName, int bonus)
 {
+	invalidateOutpostFit(*this);
 	if(isAuthoritative())
 	{
 		int oldBase = 0;
@@ -5571,6 +5583,11 @@ void CreatureObject::setGroup(GroupObject *group, bool disbandingCurrentGroup)
 		NetworkId const oldGroupId = m_group.get();
 
 		m_group = group ? CachedNetworkId(*group) : CachedNetworkId::cms_cachedInvalid;
+		if (oldGroupId != m_group.get())
+		{
+			if (ShipObject const * const ship = getPilotedShip())
+				OutpostFlightFeed::sourceChanged(ship->getNetworkId());
+		}
 		recomputeSlopeModPercent();
 
 		// Our group has finally been established, so don't worry about
@@ -6983,6 +7000,7 @@ int CreatureObject::onContainerAboutToGainItem(ServerObject& item, ServerObject*
  */
 void CreatureObject::onContainerLostItem(ServerObject *destination, ServerObject &item, ServerObject *transferer)
 {
+	invalidateOutpostFit(*this);
 	TangibleObject const * const tangibleObject = item.asTangibleObject();
 	if (tangibleObject == nullptr)
 		return;
@@ -7059,6 +7077,7 @@ void CreatureObject::onContainerLostItem(ServerObject *destination, ServerObject
  */
 void CreatureObject::onContainerGainItem(ServerObject& item, ServerObject* source, ServerObject* transferer)
 {
+	invalidateOutpostFit(*this);
 	TangibleObject * const tangibleObject = item.asTangibleObject();
 	if (tangibleObject == nullptr)
 		return;
@@ -8214,6 +8233,9 @@ void CreatureObject::setLookAtTarget(const NetworkId& id)
 {
 	if(isAuthoritative())
 	{
+		// Re-selecting a target must never restore a previous parry window.
+		if (isPlayerControlled() && getLookAtTarget() != id && getObjVars().hasItem("outpost.ripostePermit"))
+			removeObjVarItem("outpost.ripostePermit");
 		m_lookAtTarget.set(id);
 	}
 	else
@@ -8235,6 +8257,9 @@ void CreatureObject::setIntendedTarget(const NetworkId& id)
 	if(isAuthoritative())
 	{
 		DEBUG_WARNING(true, ("CreatureObject::setIntendedTarget: '%s'", id.getValueString().c_str()));
+		// Re-selecting a target must never restore a previous parry window.
+		if (isPlayerControlled() && getIntendedTarget() != id && getObjVars().hasItem("outpost.ripostePermit"))
+			removeObjVarItem("outpost.ripostePermit");
 		m_intendedTarget.set(id);
 	}
 	else

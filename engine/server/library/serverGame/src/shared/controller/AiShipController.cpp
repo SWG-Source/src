@@ -538,10 +538,12 @@ float AiShipController::realAlter(float const elapsedTime)
 		PROFILER_AUTO_BLOCK_DEFINE("update dynamics model");
 
 		bool const modifySpeed = isAttacking();
+		IGNORE_RETURN(shipOwner->prepareOutpostFlight());
 		AiServerShipObjectInterface const aiServerShipObjectInterface(shipOwner, *m_pilotData, modifySpeed);
 		float const throttle = getThrottle();
 
 		m_shipDynamicsModel->model(elapsedTime, m_yawPosition, m_pitchPosition, m_rollPosition, throttle, aiServerShipObjectInterface);
+		shipOwner->constrainOutpostFlight(*m_shipDynamicsModel);
 	}
 
 	//-- Update the server position based on the model

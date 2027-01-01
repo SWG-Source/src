@@ -31,6 +31,7 @@
 #include "serverGame/ServerWorld.h"
 #include "serverGame/ShipObject.h"
 #include "serverScript/GameScriptObject.h"
+#include "serverScript/JavaLibrary.h"
 #include "serverScript/ScriptDictionary.h"
 #include "serverScript/ScriptParameters.h"
 #include "serverUtility/ServerClock.h"
@@ -103,6 +104,57 @@
 
 namespace PlayerCreatureControllerNamespace
 {
+	// The ordinary image-design validation trigger carries only the final
+	// recipient response. Deliver each enrolled participant's own edit to
+	// the designer's existing script synchronously, in server order.
+	bool recordSalonChoice(CreatureObject const & designer, NetworkId const & actor,
+		SharedImageDesignerManager::Session const & session)
+	{
+		GameScriptObject const * const scripts = designer.getScriptObject();
+		char const * const response = "systems.image_designer.image_designer_response";
+		char const * const handler = "outpostSalonChoice";
+		JavaLibrary * const java = JavaLibrary::instance();
+		if (!java || !scripts || !GameScriptObject::isScriptingEnabled() || GameScriptObject::isScriptingPaused()
+			|| !scripts->hasScript(response) || !scripts->hasFunction(handler))
+			return false;
+
+		// Match ServerImageDesignerManager::sendSessionToScript, including
+		// stable map ordering, with the physical controller owner appended.
+		ScriptParams params;
+		params.addParam(session.designerId);
+		params.addParam(session.recipientId);
+		params.addParam(session.terminalId);
+		params.addParam(static_cast<int>(session.startingTime));
+		params.addParam(static_cast<int>(session.designType));
+		params.addParam(session.newHairSet);
+		params.addParam(session.newHairAsset.c_str());
+		params.addParam(session.hairCustomizationData.c_str());
+		params.addParam(session.designerRequiredCredits);
+		params.addParam(session.recipientPaidCredits);
+		params.addParam(session.accepted);
+		std::vector<char const *> morphKeys;
+		std::vector<float> morphValues;
+		std::vector<char const *> indexKeys;
+		std::vector<int> indexValues;
+		for (auto const & change : session.morphChanges)
+		{
+			morphKeys.push_back(change.first.c_str());
+			morphValues.push_back(change.second);
+		}
+		for (auto const & change : session.indexChanges)
+		{
+			indexKeys.push_back(change.first.c_str());
+			indexValues.push_back(change.second);
+		}
+		params.addParam(morphKeys);
+		params.addParam(morphValues);
+		params.addParam(indexKeys);
+		params.addParam(indexValues);
+		params.addParam(session.holoEmote.c_str());
+		params.addParam(actor);
+		return java->runScript(session.designerId, response, handler, "OOOiibssiibs[f[s[i[sO", params) == 59; // Explicit outpostSalonChoice acknowledgement.
+	}
+
 	std::string const minigameResultTargetName("table");
 	std::string const minigameResultDictionaryName("result");
 
@@ -1160,6 +1212,34 @@ void PlayerCreatureController::handleMessage (const int message, const float val
 				CreatureObject * const recipient = recipientServer ? recipientServer->asCreatureObject() : nullptr;
 				if(designer && recipient)
 				{
+					bool const guardedSalon = designerId != recipientId && designer->getObjVars().hasItem("outpost.social.salon.entry");
+					if (guardedSalon)
+					{
+						// The stock recipient also mirrors its final answer through
+						// the designer's controller. Only the recipient may answer.
+						if ((myId == designerId && inMsg->getOrigin() != ImageDesignChangeMessage::O_DESIGNER)
+							|| (myId == recipientId && inMsg->getOrigin() != ImageDesignChangeMessage::O_RECIPIENT)
+							|| (myId != designerId && myId != recipientId))
+							break;
+						SharedImageDesignerManager::Session live;
+						if (!SharedImageDesignerManager::getSession(designerId, live) || live.recipientId != recipientId)
+							break;
+						if (live.terminalId != inMsg->getTerminalId() || !designer->isAuthoritative() || !recipient->isAuthoritative())
+						{
+							ServerImageDesignerManager::cancelSession(designerId, recipientId);
+							break;
+						}
+						if (myId == designerId || !inMsg->getAccepted())
+						{
+							SharedImageDesignerManager::Session choice(*inMsg);
+							choice.startingTime = live.startingTime;
+							if (!recordSalonChoice(*designer, myId, choice))
+							{
+								ServerImageDesignerManager::cancelSession(designerId, recipientId);
+								break;
+							}
+						}
+					}
 					//designer-sent message, either data to sync to the recipient, or committed data to check and apply
 					if(myId == designerId)
 					{
@@ -1243,7 +1323,16 @@ void PlayerCreatureController::handleMessage (const int message, const float val
 									time_t const timeLeft = SharedImageDesignerManager::getTimeRemaining(session.designerId);
 									if(timeLeft <= 0)
 									{
-										ServerImageDesignerManager::sendSessionToScriptForValidation(session);
+										if (guardedSalon && !recordSalonChoice(*designer, myId, session))
+											ServerImageDesignerManager::cancelSession(designerId, recipientId);
+										else
+										{
+											ServerImageDesignerManager::sendSessionToScriptForValidation(session);
+											// Application and completion are synchronous. A second
+											// delivery of the answer cannot become a new proposal.
+											if (guardedSalon)
+												SharedImageDesignerManager::endSession(designerId);
+										}
 									}
 									else
 									{

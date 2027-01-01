@@ -3875,7 +3875,14 @@ void TangibleObject::forceExecuteCommand(Command const &command, NetworkId const
 void TangibleObject::setCondition(int condition)
 {
 	if (isAuthoritative())
+	{
+		// Pilot scripts also change this bit directly. Count every edge
+		// even if the command reverses again before the next flight tick.
+		if ((condition & C_wingsOpened) != 0 && !hasCondition(C_wingsOpened))
+			if (ShipObject * const ship = asShipObject())
+				ship->interruptOutpostFoils();
 		m_condition = (m_condition.get() | condition);
+	}
 	else
 		sendControllerMessageToAuthServer(CM_setCondition, new MessageQueueGenericValueType<int>(condition));
 }
@@ -3885,7 +3892,14 @@ void TangibleObject::setCondition(int condition)
 void TangibleObject::clearCondition(int condition)
 {
 	if (isAuthoritative())
+	{
+		// Pilot scripts also change this bit directly. Count every edge
+		// even if the command reverses again before the next flight tick.
+		if ((condition & C_wingsOpened) != 0 && hasCondition(C_wingsOpened))
+			if (ShipObject * const ship = asShipObject())
+				ship->interruptOutpostFoils();
 		m_condition = (m_condition.get() & (~condition));
+	}
 	else
 		sendControllerMessageToAuthServer(CM_clearCondition, new MessageQueueGenericValueType<int>(condition));
 }
@@ -4420,6 +4434,18 @@ int TangibleObject::getSkillModBonus(const std::string & skillMod, bool includeC
 	return value;
 }	// TangibleObject::getSkillModBonus
 
+static void invalidateOutpostContribution(TangibleObject & item)
+{
+	if (!item.isAuthoritative())
+		return;
+	if (item.getObjVars().hasItem("outpost.fitCandidate"))
+		item.removeObjVarItem("outpost.fitCandidate");
+	Object * const parent = ContainerInterface::getContainedByObject(item);
+	ServerObject * const wearer = parent ? parent->asServerObject() : nullptr;
+	if (wearer && wearer->isAuthoritative() && wearer->isPlayerControlled() && wearer->getObjVars().hasItem("outpost.fitPermit"))
+		wearer->removeObjVarItem("outpost.fitPermit");
+}
+
 //----------------------------------------------------------------------
 
 /**
@@ -4430,6 +4456,7 @@ int TangibleObject::getSkillModBonus(const std::string & skillMod, bool includeC
  */
 void TangibleObject::setSkillModBonus(const std::string & skillMod, int bonus)
 {
+	invalidateOutpostContribution(*this);
 	std::string const skillModObjvar = OBJVAR_SKILLMOD_BONUS + '.' + skillMod;
 
 	if (bonus < 0)
@@ -4458,6 +4485,7 @@ void TangibleObject::setSkillModBonus(const std::string & skillMod, int bonus)
 
 void TangibleObject::setSkillModBonus(const std::string & category, const std::string & skillMod, int bonus)
 {
+	invalidateOutpostContribution(*this);
 	if (category.empty())
 		return;
 
@@ -4490,6 +4518,7 @@ void TangibleObject::setSkillModBonus(const std::string & category, const std::s
 
 void TangibleObject::removeCategorizedSkillModBonuses(const std::string & category)
 {
+	invalidateOutpostContribution(*this);
 	if (category.empty())
 		return;
 
@@ -4618,6 +4647,7 @@ int TangibleObject::getSkillModSockets(void) const
  */
 void TangibleObject::setSkillModSockets(int sockets)
 {
+	invalidateOutpostContribution(*this);
 	bool const isCybernetic = getGameObjectType() == SharedObjectTemplate::GOT_cybernetic_arm || getGameObjectType() == SharedObjectTemplate::GOT_cybernetic_legs;
 
 	if (sockets > ConfigServerGame::getMaxSkillModSockets() && !isCybernetic)

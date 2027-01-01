@@ -8,6 +8,7 @@
 #include "serverScript/FirstServerScript.h"
 #include "serverScript/JavaLibrary.h"
 
+#include "serverGame/CellObject.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/GameServer.h"
 #include "serverGame/PlanetObject.h"
@@ -22,23 +23,37 @@
 #include "sharedCollision/CollisionWorld.h"
 #include "sharedCollision/FloorContactShape.h"
 #include "sharedCollision/Floor.h"
+#include "sharedCollision/FloorLocator.h"
+#include "sharedCollision/SpatialDatabase.h"
 #include "sharedCollision/Footprint.h"
 #include "sharedCollision/MultiList.h"
 #include "sharedDebug/Profiler.h"
 #include "sharedGame/SharedTangibleObjectTemplate.h"
 #include "sharedGame/SharedTerrainSurfaceObjectTemplate.h"
 #include "sharedMath/Rectangle2d.h"
+#include "sharedMath/Segment3d.h"
 #include "sharedMath/Sphere.h"
 #include "sharedNetworkMessages/CreateClientPathMessage.h"
 #include "sharedNetworkMessages/DestroyClientPathMessage.h"
 #include "sharedNetworkMessages/EnterStructurePlacementModeMessage.h"
+#include "sharedObject/Appearance.h"
+#include "sharedObject/AppearanceTemplate.h"
+#include "sharedObject/ObjectTemplate.h"
 #include "sharedObject/CellProperty.h"
 #include "sharedObject/LotManager.h"
+#include "sharedObject/NetworkIdManager.h"
 #include "sharedObject/ObjectTemplateList.h"
 #include "sharedObject/StructureFootprint.h"
+#include "sharedTerrain/ConfigSharedTerrain.h"
+#include "sharedTerrain/ProceduralTerrainAppearance.h"
+#include "sharedTerrain/ProceduralTerrainAppearanceTemplate.h"
+#include "sharedUtility/BakedTerrain.h"
 #include "sharedTerrain/TerrainObject.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include <list>
 
 using namespace JNIWrappersNamespace;
@@ -72,6 +87,11 @@ namespace ScriptMethodsTerrainNamespace
 	jboolean     JNICALL requestLocation (JNIEnv * env, jobject self, jlong scriptObject, jstring locationId, jobject searchLocation, jfloat searchRadius, jfloat locationReservationRadius, jboolean checkWater, jboolean checkSlope);
 	jboolean     JNICALL isRelativePointOnSameFloorAsObject(JNIEnv * env, jobject self, jlong scriptObject, jfloat relativeXLocation, jfloat relativeZLocation);
 	jfloat       JNICALL getFloorHeightAtRelativePointOnSameFloorAsObject(JNIEnv * env, jobject self, jlong scriptObject, jfloat relativeXLocation, jfloat relativeZLocation);
+	jboolean     JNICALL outpostClearAt(JNIEnv *, jobject, jobject where, jfloat radius);
+	jobjectArray JNICALL outpostHabitat(JNIEnv *, jobject, jfloat x, jfloat z, jfloat floraRadius);
+	jfloatArray  JNICALL outpostTerrainPoint(JNIEnv *, jobject, jfloat x, jfloat z, jfloat dryMargin);
+	jfloat       JNICALL outpostTerrainHeight(JNIEnv *, jobject, jfloat x, jfloat z);
+	jfloat       JNICALL outpostGroundHeight(JNIEnv *, jobject, jlong actor, jobject where, jfloat tolerance);
 	jboolean     JNICALL isOnAFloor (JNIEnv * env, jobject self, jlong scriptObject);
 	jboolean     JNICALL setCreatureCoverDefault(JNIEnv *env, jobject self, jlong target);
 	jboolean     JNICALL setCreatureCover(JNIEnv *env, jobject self, jlong target, jint cover);
@@ -109,6 +129,11 @@ const JNINativeMethod NATIVES[] = {
 	JF("_requestLocation", "(JLjava/lang/String;Lscript/location;FFZZ)Z", requestLocation),
 	JF("_isRelativePointOnSameFloorAsObject",               "(JFF)Z",                       isRelativePointOnSameFloorAsObject),
 	JF("_getFloorHeightAtRelativePointOnSameFloorAsObject", "(JFF)F",                       getFloorHeightAtRelativePointOnSameFloorAsObject),
+	JF("outpostClearAt",                                    "(Lscript/location;F)Z",         outpostClearAt),
+	JF("outpostHabitat",                                   "(FFF)[Ljava/lang/String;",       outpostHabitat),
+	JF("outpostTerrainPoint",                               "(FFF)[F",                       outpostTerrainPoint),
+	JF("outpostTerrainHeight",                              "(FF)F",                         outpostTerrainHeight),
+	JF("outpostGroundHeight",                               "(JLscript/location;F)F",        outpostGroundHeight),
 	JF("_isOnAFloor",                                       "(J)Z",                         isOnAFloor),
 	JF("_setCreatureCover", "(J)Z", setCreatureCoverDefault),
 	JF("_setCreatureCover", "(JI)Z", setCreatureCover),
@@ -858,6 +883,265 @@ jboolean JNICALL ScriptMethodsTerrainNamespace::requestLocation (JNIEnv * /*env*
 }
 
 // ----------------------------------------------------------------------
+
+// Outpost asks for actual server geometry. Keep the stock location helper
+// intact for other scripts. Points and return heights use cell coordinates.
+namespace
+{
+	// Use this loaded procedural appearance directly. The TerrainObject
+	// point caches carry neither a scene phase nor a terrain generation.
+	// Suppressed terrain height otherwise returns true and a synthetic zero.
+	ProceduralTerrainAppearance const * outpostTerrainBed(float x, float z, Vector & local, float & height)
+	{
+		TerrainObject const * const terrain = TerrainObject::getConstInstance();
+		if (!terrain || ConfigSharedTerrain::getDisableGetHeight() || !std::isfinite(x) || !std::isfinite(z))
+			return nullptr;
+		ProceduralTerrainAppearance const * const appearance =
+			dynamic_cast<ProceduralTerrainAppearance const *>(terrain->getAppearance());
+		if (!appearance)
+			return nullptr;
+		local = terrain->rotateTranslate_w2o(Vector(x, 0.f, z));
+		float const halfWidth = 0.5f * appearance->getMapWidthInMeters();
+		// Bed and water heights in this bridge are world metres. Reject any
+		// transformed terrain rather than reporting an object-space height.
+		if (local.x != x || local.z != z || local.y != 0.f || !std::isfinite(halfWidth)
+			|| std::abs(x) >= halfWidth || std::abs(z) >= halfWidth
+			|| !appearance->getHeight(local, height) || !std::isfinite(height))
+			return nullptr;
+		return appearance;
+	}
+
+	// Only shore queries need a dry rectangle. A missing bake and the old
+	// empty 0000 format both return false for water in stock rectangle queries.
+	bool outpostDryMargin(ProceduralTerrainAppearance const & appearance, Vector const & local, float margin)
+	{
+		ProceduralTerrainAppearanceTemplate const * const source =
+			dynamic_cast<ProceduralTerrainAppearanceTemplate const *>(appearance.getAppearanceTemplate());
+		BakedTerrain const * const map = source ? source->getBakedTerrain() : nullptr;
+		if (!map)
+			return false;
+		float const width = map->getMapWidthInMeters();
+		float const pitch = map->getChunkWidthInMeters();
+		if (width != appearance.getMapWidthInMeters() || !std::isfinite(pitch) || pitch <= 0.f)
+			return false;
+		double const across = static_cast<double>(width) / pitch;
+		// The bake packs eight chunks per byte and indexes rows with int.
+		if (across < 8.0 || std::fmod(across, 8.0) != 0.0
+			|| across * across / 8.0 > std::numeric_limits<int>::max())
+			return false;
+		double const x = local.x, z = local.z, r = margin;
+		if (std::abs(x) + r >= 0.5 * width || std::abs(z) + r >= 0.5 * width)
+			return false;
+		// Include both adjacent chunks at an exact boundary on either axis.
+		int const west = static_cast<int>(std::ceil((x - r) / pitch)) - 1;
+		int const east = static_cast<int>(std::floor((x + r) / pitch));
+		int const south = static_cast<int>(std::ceil((z - r) / pitch)) - 1;
+		int const north = static_cast<int>(std::floor((z + r) / pitch));
+		for (int row = south; row <= north; ++row)
+			for (int col = west; col <= east; ++col)
+				if (map->getWater(col, row))
+					return false;
+		return true;
+	}
+
+	bool outpostPosition(jobject input, Vector & point, CellProperty const *& cell)
+	{
+		NetworkId cellId;
+		if (!input || !CollisionWorld::getDatabase() || !ScriptConversion::convert(input, point, cellId)
+			|| !std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+			return false;
+		if (cellId == NetworkId::cms_invalid)
+			cell = CellProperty::getWorldCellProperty();
+		else
+		{
+			CellObject const * const room = dynamic_cast<CellObject const *>(NetworkIdManager::getObjectById(cellId));
+			if (!room || !room->isInWorld())
+				return false;
+			cell = room->getCellProperty();
+		}
+		return cell != nullptr;
+	}
+
+	// Check more than the highest intersection. One mesh can carry both
+	// a walkway and the room underneath it. Shared triangle edges at one
+	// elevation are a single contact. The caller rejects any other level.
+	bool outpostSingleFloor(Floor const * floor, Vector const & top, Vector const & bottom, float & height)
+	{
+		if (!floor || !floor->getFloorMesh())
+			return false;
+		FloorLocator hit;
+		if (!floor->intersectClosest(Segment3d(top, bottom), hit))
+			return false;
+		Vector const at = hit.getPosition_p();
+		if (!std::isfinite(at.y) || at.y > top.y || at.y < bottom.y)
+			return false;
+		// Start below this surface so the original triangle cannot count twice.
+		Vector const below(at.x, at.y - 0.001f, at.z);
+		FloorLocator other;
+		if (below.y > bottom.y && floor->intersectClosest(Segment3d(below, bottom), other))
+			return false;
+		height = at.y;
+		return true;
+	}
+}
+
+jboolean JNICALL ScriptMethodsTerrainNamespace::outpostClearAt(JNIEnv *, jobject, jobject where, jfloat radius)
+{
+	Vector center;
+	CellProperty const * cell = nullptr;
+	if (!outpostPosition(where, center, cell) || !std::isfinite(radius) || radius <= 0.f)
+		return JNI_FALSE;
+	return CollisionWorld::testClear(cell, Sphere(center, radius)) ? JNI_TRUE : JNI_FALSE;
+}
+
+jfloat JNICALL ScriptMethodsTerrainNamespace::outpostTerrainHeight(JNIEnv *, jobject, jfloat x, jfloat z)
+{
+	Vector local;
+	float height = 0.f;
+	return outpostTerrainBed(x, z, local, height) ? height : std::numeric_limits<float>::quiet_NaN();
+}
+
+// One float means an observed bed with no water table at this position.
+// Two mean bed and water respectively. A missing observation is null.
+jfloatArray JNICALL ScriptMethodsTerrainNamespace::outpostTerrainPoint(JNIEnv *, jobject, jfloat x, jfloat z, jfloat dryMargin)
+{
+	Vector local;
+	jfloat values[2] = {0.f, 0.f};
+	if (!std::isfinite(dryMargin) || dryMargin < 0.f)
+		return nullptr;
+	ProceduralTerrainAppearance const * const appearance = outpostTerrainBed(x, z, local, values[0]);
+	if (!appearance)
+		return nullptr;
+	bool const hasWater = appearance->getWaterHeight(local, values[1]);
+	if ((hasWater && !std::isfinite(values[1])) || (dryMargin > 0.f
+		&& ((hasWater && values[0] < values[1]) || !outpostDryMargin(*appearance, local, dryMargin))))
+		return nullptr;
+	jsize const count = hasWater ? 2 : 1;
+	LocalFloatArrayRefPtr result = createNewFloatArray(count);
+	if (result == LocalFloatArrayRef::cms_nullPtr)
+		return nullptr;
+	setFloatArrayRegion(*result, 0, count, values);
+	return result->getReturnValue();
+}
+
+
+// Read the active server surface and collidable flora at the survey site.
+// An empty or unloaded site supplies no vegetation evidence. The caller
+// independently checks the installed operator rows against these names.
+jobjectArray JNICALL ScriptMethodsTerrainNamespace::outpostHabitat(JNIEnv *, jobject, jfloat x, jfloat z, jfloat floraRadius)
+{
+	if (!std::isfinite(floraRadius) || floraRadius <= 0.f || floraRadius > 64.f || !CollisionWorld::getDatabase())
+		return nullptr;
+
+	Vector local;
+	float height = 0.f;
+	ProceduralTerrainAppearance const * const ground = outpostTerrainBed(x, z, local, height);
+	if (!ground)
+		return nullptr;
+	ProceduralTerrainAppearance::SurfaceData surface;
+	if (!ground->findSurface(local, surface) || !surface.objectTemplate)
+		return nullptr;
+	char const * const material = surface.objectTemplate->getName();
+	if (!material || !*material)
+		return nullptr;
+
+	CellProperty const * const world = CellProperty::getWorldCellProperty();
+	if (!world)
+		return nullptr;
+	Vector const here(x, height, z);
+	ObjectVec candidates;
+	if (!CollisionWorld::query(Sphere(here, floraRadius), &candidates))
+		return nullptr;
+	double best = static_cast<double>(floraRadius) * floraRadius;
+	char const * vegetation = nullptr;
+	for (Object const * object : candidates)
+	{
+		if (!object || !object->isInWorld() || object->getParentCell() != world)
+			continue;
+		CollisionProperty const * const collision = object->getCollisionProperty();
+		if (!collision || !collision->isFlora())
+			continue;
+		Vector const root = object->getPosition_w();
+		double const dx = static_cast<double>(root.x) - x;
+		double const dy = static_cast<double>(root.y) - height;
+		double const dz = static_cast<double>(root.z) - z;
+		double const distance = dx * dx + dy * dy + dz * dz;
+		if (!std::isfinite(distance) || distance > best)
+			continue;
+		Appearance const * const appearance = object->getAppearance();
+		if (!appearance || !appearance->getAppearanceTemplate())
+			return nullptr;
+		char const * const name = appearance->getAppearanceTemplate()->getName();
+		if (!name || !*name)
+			return nullptr;
+		if (!vegetation || distance < best || std::strcmp(name, vegetation) < 0)
+		{
+			best = distance;
+			vegetation = name;
+		}
+	}
+	if (!vegetation)
+		return nullptr;
+
+	LocalObjectArrayRefPtr result = createNewObjectArray(2, JavaLibrary::getClsString());
+	if (result == LocalObjectArrayRef::cms_nullPtr)
+		return nullptr;
+	JavaString surfaceName(material);
+	JavaString floraName(vegetation);
+	setObjectArrayElement(*result, 0, surfaceName);
+	setObjectArrayElement(*result, 1, floraName);
+	return result->getReturnValue();
+}
+
+jfloat JNICALL ScriptMethodsTerrainNamespace::outpostGroundHeight(JNIEnv *, jobject, jlong actor, jobject where, jfloat tolerance)
+{
+	float const invalid = std::numeric_limits<float>::quiet_NaN();
+	Vector aim;
+	CellProperty const * cell = nullptr;
+	ServerObject * player = nullptr;
+	if (!std::isfinite(tolerance) || tolerance < 0.f || tolerance > 50.f
+		|| !JavaLibrary::getObject(actor, player) || !player || !player->isAuthoritative() || !player->isInWorld()
+		|| !outpostPosition(where, aim, cell) || cell != player->getParentCell())
+		return invalid;
+
+	Vector const offset = Vector::unitY * std::max(0.001f, tolerance);
+	Vector const top = aim + offset;
+	Vector const bottom = aim - offset;
+	Floor const * const standing = CollisionWorld::getFloorStandingOn(*player);
+	float chosen = invalid;
+	if (cell != CellProperty::getWorldCellProperty())
+	{
+		// Never mix local cell coordinates with world-space floor queries.
+		if (!standing || standing != cell->getFloor() || !outpostSingleFloor(standing, top, bottom, chosen))
+			return invalid;
+	}
+	else
+	{
+		FloorVec floors;
+		IGNORE_RETURN(CollisionWorld::getDatabase()->queryFloors(cell, Segment3d(top, bottom), &floors));
+		for (Floor const * floor : floors)
+		{
+			if (!floor || !floor->getFloorMesh())
+				return invalid;
+			FloorLocator candidate;
+			if (!floor->intersectClosest(Segment3d(top, bottom), candidate))
+				continue;
+			if (floor != standing || std::isfinite(chosen) || !outpostSingleFloor(floor, top, bottom, chosen))
+				return invalid;
+		}
+		Vector local;
+		float height = 0.f;
+		if (!outpostTerrainBed(aim.x, aim.z, local, height))
+			return invalid;
+		if (height >= bottom.y && height <= top.y)
+		{
+			if (standing || std::isfinite(chosen))
+				return invalid;
+			chosen = height;
+		}
+	}
+	return std::isfinite(chosen) && std::abs(chosen - aim.y) <= tolerance ? chosen : invalid;
+}
 
 jboolean JNICALL ScriptMethodsTerrainNamespace::isOnAFloor (JNIEnv * env, jobject self, jlong scriptObject)
 {

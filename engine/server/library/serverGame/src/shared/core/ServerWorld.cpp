@@ -38,6 +38,7 @@
 #include "serverGame/PlayerSanityChecker.h"
 #include "serverGame/PositionUpdateTracker.h"
 #include "serverGame/ProjectileManager.h"
+#include "../space/OutpostFlightFeed.h"
 #include "serverGame/Pvp.h"
 #include "serverGame/PvpUpdateObserver.h"
 #include "serverGame/Region3dMaster.h"
@@ -342,6 +343,7 @@ void ServerWorldNamespace::issueCollisionNearWarpWarning(Object const &object, V
 
 void ServerWorldNamespace::issueCollisionFarWarpWarning(Object const &object, Vector const &oldPosition_w, Vector const &newPosition_w, int segmentCount)
 {
+	OutpostFlightFeed::warped(object.getNetworkId());
 	ServerObject const *const serverObject = object.asServerObject();
 
 	//-- Only issue these for authoritative server objects.  Proxy server objects will hit this condition after an intra-planet teleport.
@@ -2782,6 +2784,7 @@ void ServerWorld::update(real time)
 
 		{
 			PROFILER_AUTO_BLOCK_DEFINE("CollisionWorld::update");
+			OutpostFlightFeed::captureMotion();
 			CollisionWorld::update(time);
 		}
 

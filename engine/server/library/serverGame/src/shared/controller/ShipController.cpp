@@ -117,7 +117,12 @@ void ShipController::endBaselines()
 void ShipController::teleport(Transform const &goal, ServerObject *goalObj)
 {
 	if (!goalObj)
+	{
+		ShipObject * const ship = getShipOwner();
+		if (ship)
+			ship->reanchorOutpostFlight(goal);
 		m_shipDynamicsModel->setTransform(goal);
+	}
 	TangibleController::teleport(goal, goalObj);
 }
 

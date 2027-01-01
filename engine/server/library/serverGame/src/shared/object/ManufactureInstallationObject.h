@@ -50,6 +50,7 @@ public:
 	ServerObject * getOutputHopper() const;
 
 	bool                         addSchematic(ManufactureSchematicObject & schematic, ServerObject * transferer);
+	virtual int                  onContainerAboutToGainItem(ServerObject & item, ServerObject * transferer);
 	virtual bool                 onContainerAboutToLoseItem(ServerObject * destination, ServerObject& item, ServerObject* transferer);
 	ManufactureSchematicObject * getSchematic() const;
 
@@ -77,6 +78,7 @@ private:
 
 	class TaskManufactureObject;
 	friend class TaskManufactureObject;
+	bool              createScheduledObject(bool testOnly, unsigned long long run);
 
 	typedef std::vector<std::pair<CachedNetworkId, int> > IngredientVector;
 
@@ -92,6 +94,7 @@ private:
 private:
 
 	CachedNetworkId                                  m_currentCrate; // crate we are stuffing objects into
+	unsigned long long                               m_factoryRun; // local activation generation for enrolled tasks only
 };
 
 

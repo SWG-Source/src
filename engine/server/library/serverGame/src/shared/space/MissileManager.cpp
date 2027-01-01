@@ -9,6 +9,8 @@
 #include "serverGame/MissileManager.h"
 
 #include "serverGame/Missile.h"
+#include "OutpostRound.h"
+#include "serverGame/ServerWorld.h"
 #include "serverGame/ObjectIdManager.h"
 #include "serverGame/ServerObject.h"
 #include "serverScript/GameScriptObject.h"
@@ -43,6 +45,11 @@ void MissileManager::remove()
 // ----------------------------------------------------------------------
 
 MissileManager::MissileManager() :
+		m_guards(),
+		m_guardsByHull(),
+		m_rounds(),
+		m_preparedFrame(0),
+		m_roundsChanged(true),
 		m_missiles(),
 		m_missilesForTarget(),
 		m_missileQueue(),
@@ -144,6 +151,7 @@ bool MissileManager::fireCountermeasure(NetworkId const & sourceShip, int const 
 
 void MissileManager::update()
 {
+	closeOutpostRounds();
 	if (!m_missileQueue.empty())
 	{
 		DEBUG_FATAL(!ServerClock::getInstance().isSet(),("A missile was launched before the clock was set.  This is illegal because missiles depend on the clock for their timing."));
@@ -203,8 +211,13 @@ bool MissileManager::removeMissile(int missileId)
 		}
 	}
 	
-	delete i->second;
+	Missile * const removed = i->second;
+	m_rounds.erase(missileId);
 	m_missiles.erase(i);
+	// The controller may acknowledge removal only after all live indices
+	// have released this exact missile.
+	if (removed->m_round) removed->retireOutpost();
+	delete removed;
 
 	return true;
 }
@@ -387,3 +400,125 @@ float MissileManager::getTargetAcquisitionAngle(int const missileTypeId)
 
 
 // ======================================================================
+
+// The JNI registration is made only by the ship's signed server script.
+// A stale map entry cannot authorize a shot or make an unrelated target
+// eligible. Both ends and the approved binding are read again on launch.
+bool MissileManager::setOutpostFlakGuard(NetworkId const & owner, NetworkId const & protectedHull,
+	int weapon, int rangeCm)
+{
+	if (!ms_instance || owner == NetworkId::cms_invalid) return false;
+	Guards & guards = ms_instance->m_guards;
+	if (protectedHull != NetworkId::cms_invalid)
+	{
+		ShipObject * const defender = OutpostGunnery::ship(owner);
+		if (!ServerWorld::isSpaceScene() || !defender || !OutpostGunnery::enrolled(*defender, false)
+			|| owner == protectedHull || weapon < 0 || rangeCm <= 0)
+			return false;
+	}
+	auto & byHull = ms_instance->m_guardsByHull;
+	auto const old = guards.find(owner);
+	if (old != guards.end())
+	{
+		auto const previous = byHull.find(old->second.first);
+		if (previous != byHull.end())
+		{
+			previous->second.erase(owner);
+			if (previous->second.empty()) byHull.erase(previous);
+		}
+		guards.erase(old);
+	}
+	if (protectedHull == NetworkId::cms_invalid) return true;
+	auto const station = std::make_pair(protectedHull, std::make_pair(weapon, rangeCm));
+	guards[owner] = station;
+	byHull[protectedHull][owner] = station;
+	return true;
+}
+
+void MissileManager::prepareOutpostRounds()
+{
+	if (m_rounds.empty()) return;
+	unsigned long const frame = ServerClock::getInstance().getServerFrame();
+	if (m_preparedFrame == frame && !m_roundsChanged) return;
+	m_preparedFrame = frame;
+	m_roundsChanged = false;
+	long long const now = OutpostGunnery::epoch();
+	std::vector<int> const rounds(m_rounds.begin(), m_rounds.end());
+	for (int id : rounds)
+	{
+		Missile * const missile = getMissile(id);
+		if (missile && missile->m_round && (!missile->m_round->prepared || missile->m_round->frame != frame))
+			missile->prepareOutpost(frame, now);
+	}
+}
+
+void MissileManager::closeOutpostRounds()
+{
+	if (m_rounds.empty()) return;
+	prepareOutpostRounds();
+	// All real projectile candidates for this frame have now reported.
+	// A hit script can launch another round. Do not age it in this pass.
+	std::vector<int> const rounds(m_rounds.begin(), m_rounds.end());
+	for (int id : rounds)
+	{
+		Missile * const missile = getMissile(id);
+		if (missile && missile->m_round && missile->m_round->prepared && !missile->closeOutpost())
+			IGNORE_RETURN(removeMissile(id));
+	}
+}
+
+bool MissileManager::recordOutpostFlak(ShipObject & owner, int slot, Vector const & start,
+	Vector const & path, float radius, float length, float speed, float seconds, float firstHit, float remainingSeconds)
+{
+	if (!ms_instance || ms_instance->m_rounds.empty() || !owner.isAuthoritative()
+		|| !OutpostGunnery::enrolled(owner, false) || !OutpostGunnery::finite(start)
+		|| !OutpostGunnery::finite(path) || !(seconds > 0.f) || !std::isfinite(seconds)
+		|| !(remainingSeconds > 0.f) || !std::isfinite(remainingSeconds)
+		|| !(radius > 0.f) || !std::isfinite(radius) || !(speed > 0.f) || !std::isfinite(speed)
+		|| !(length >= 0.f) || !std::isfinite(length) || !(firstHit > 0.f && firstHit <= 1.f))
+		return false;
+	MissileManager & manager = *ms_instance;
+	Guards::const_iterator const guard = manager.m_guards.find(owner.getNetworkId());
+	if (guard == manager.m_guards.end() || guard->second.second.first != slot) return false;
+	NetworkId const target = guard->second.first;
+	float const span = path.magnitude();
+	if (!std::isfinite(span) || span <= length) return false;
+	Vector const axis = path * (1.f / span);
+	// A launch correction extends the first sweep backwards. Omit the
+	// pre-frame prefix. Stock geometry always clips the active leading tip.
+	double const distance = std::min(static_cast<double>(span) - length, static_cast<double>(speed) * seconds);
+	double const prefix = std::max(0.0, span - length - distance);
+	double const through = (static_cast<double>(firstHit) * span - prefix - length) / speed;
+	if (!(through > 0.0)) return false;
+	// Expiry trims the end of the active segment. Preserve the full step's
+	// start time so a short final sweep is never shifted toward frame end.
+	double const available = std::min(static_cast<double>(remainingSeconds), std::min(through, distance / speed));
+	OutpostShot const bolt = {start + axis * static_cast<float>(prefix), axis, speed, length,
+		radius, distance / speed, available};
+	manager.prepareOutpostRounds();
+	// Preserve the small, frame-relative time for quantisation. Folding
+	// it into a wall-clock double first can round a tie across a millisecond.
+	typedef std::pair<std::pair<long long, double>, std::pair<int, double> > Candidate;
+	std::vector<Candidate> candidates;
+	auto const range = manager.m_missilesForTarget.equal_range(target);
+	for (auto it = range.first; it != range.second; ++it)
+	{
+		int const id = it->second;
+		Missile * const missile = manager.getMissile(id);
+		double instant = 0.0;
+		if (missile && missile->getTargetShip() == target && missile->contactOutpost(owner, bolt, instant))
+		{
+			long long const whole = static_cast<long long>(instant);
+			candidates.emplace_back(std::make_pair(missile->m_round->launched + whole, instant - whole),
+				std::make_pair(id, instant));
+		}
+	}
+	std::sort(candidates.begin(), candidates.end());
+	for (auto const & candidate : candidates)
+	{
+		Missile * const missile = manager.getMissile(candidate.second.first);
+		if (missile && missile->m_round && missile->acceptOutpost(owner, slot, candidate.second.second))
+			return true;
+	}
+	return false;
+}

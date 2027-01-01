@@ -71,6 +71,7 @@ private:
 	void preventMovementUpdates();
 	void handleTeleportAck(int sequenceId);
 	void resyncMovementUpdates();
+	void sendOutpostPrediction(ShipObject &ship, int mask);
 
 	virtual void experiencedCollision();
 
@@ -83,6 +84,8 @@ private:
 	typedef std::map<NetworkId, int> GunnerWeaponIndexList;
 
 	uint32 m_clientToServerLastSyncStamp;
+	int m_outpostPredictionMask;
+	uint32 m_outpostCorrectionStamp;
 	std::set<int> m_teleportIds;
 	RecentMaxSyncedValue m_shipAccelRate;
 	RecentMaxSyncedValue m_shipDecelRate;

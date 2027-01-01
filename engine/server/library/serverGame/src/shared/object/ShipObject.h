@@ -21,6 +21,8 @@
 class AppearanceTemplate;
 class BitArray;
 class MessageQueueSpatialChat;
+struct OutpostFlightState;
+class ShipDynamicsModel;
 class ServerShipObjectTemplate;
 class ShipComponentData;
 class ShipComponentDataEngine;
@@ -120,8 +122,19 @@ public:
 
 	bool hasWings() const;
 	bool wingsOpened() const;
+	void interruptOutpostFoils();
 	void openWings();
 	void closeWings();
+
+	// Server-only state. The ordinary shared flight maxima carry limits
+	// to clients without altering ship or equipment data.
+	bool prepareOutpostFlight(int weaponIndex = -1) const;
+	bool hasOutpostFlight() const { return m_outpostFlight != nullptr; }
+	int outpostFlightMask() const;
+	void reanchorOutpostFlight(Transform const &goal);
+	void constrainOutpostFlight(Transform &transform, Vector &velocity) const;
+	void constrainOutpostFlight(ShipDynamicsModel &model) const;
+	void resetOutpostFlight();
 
 	bool hasEnergyForAShot(int weaponIndex) const;
 	bool hasAmmoForAShot(int weaponIndex) const;
@@ -663,6 +676,7 @@ private:
 	float m_fastestWeaponProjectileSpeed;
 	std::set<TriggerVolume *> m_triggerVolumeEntered;
 	float m_atmosphericControlRestoreSecondsRemaining;
+	mutable OutpostFlightState * m_outpostFlight;
 
 private:
 //BPM ShipObject : TangibleObject // Begin persisted members.

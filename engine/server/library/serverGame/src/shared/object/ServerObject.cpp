@@ -7,6 +7,7 @@
 // ======================================================================
 
 #include "serverGame/FirstServerGame.h"
+#include "../space/OutpostFlightFeed.h"
 #include "serverGame/ServerObject.h"
 
 #include "UnicodeUtils.h"
@@ -1757,6 +1758,9 @@ void ServerObject::containedByModified(NetworkId const &oldValue, NetworkId cons
 	if (oldValue == newValue)
 		return;
 
+	if (isAuthoritative() && getObjVars().hasItem("outpost.fitCandidate"))
+		removeObjVarItem("outpost.fitCandidate");
+
 	ServerObject * const oldContainer = safe_cast<ServerObject *>(NetworkIdManager::getObjectById(oldValue));
 	ServerObject * const newContainer = safe_cast<ServerObject *>(NetworkIdManager::getObjectById(newValue));
 
@@ -1800,6 +1804,16 @@ void ServerObject::containedByModified(NetworkId const &oldValue, NetworkId cons
 
 void ServerObject::arrangementModified(int oldValue, int newValue, bool isLocal)
 {
+	if (isAuthoritative() && oldValue != newValue)
+	{
+		if (getObjVars().hasItem("outpost.fitCandidate"))
+			removeObjVarItem("outpost.fitCandidate");
+		Object * const parent = ContainerInterface::getContainedByObject(*this);
+		ServerObject * const wearer = parent ? parent->asServerObject() : nullptr;
+		if (wearer && wearer->isAuthoritative() && wearer->isPlayerControlled() && wearer->getObjVars().hasItem("outpost.fitPermit"))
+			wearer->removeObjVarItem("outpost.fitPermit");
+	}
+
 	if (!isLocal && !isAuthoritative() && isInitialized())
 	{
 		ServerObject * const parent = safe_cast<ServerObject*>(ContainerInterface::getContainedByObject(*this));
@@ -8605,6 +8619,8 @@ void ServerObject::addObserver(Client * client)
 void ServerObject::removeObserver(Client * client)
 {
 	int erased = m_observers.erase(client);
+	if (erased > 0)
+		OutpostFlightFeed::observerLost(getNetworkId(), client);
 		
 	if (erased > 0)
 	{

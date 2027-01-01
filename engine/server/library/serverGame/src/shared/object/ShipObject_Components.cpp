@@ -7,6 +7,8 @@
 
 #include "serverGame/FirstServerGame.h"
 #include "serverGame/ShipObject_Components.h"
+#include "../space/OutpostFlightFeed.h"
+#include "OutpostFlightState.h"
 
 #include "UnicodeUtils.h"
 #include "serverGame/Chat.h"
@@ -753,6 +755,12 @@ bool ShipObject::setComponentMass (int chassisSlot, float componentMass)
 
 void ShipObject::setComponentCrc (int chassisSlot, uint32 componentCrc)
 {
+	if (getComponentCrc(chassisSlot) != componentCrc)
+	{
+		OutpostFlightFeed::sourceChanged(getNetworkId());
+		if (m_outpostFlight && chassisSlot >= 0 && chassisSlot < ShipChassisSlotType::SCST_weapon_0)
+			m_outpostFlight->interruptions |= 2 << chassisSlot;
+	}
 	if (componentCrc == 0)
 	{
 		IGNORE_RETURN (m_componentArmorHitpointsMaximum.erase (chassisSlot));
@@ -872,7 +880,18 @@ bool ShipObject::setComponentFlags (int chassisSlot, int componentFlags)
 		return false;
 	}
 
+	bool const functional = isComponentFunctional(chassisSlot);
+	int const priorFlags = getComponentFlags(chassisSlot);
 	m_componentFlags.set (chassisSlot, componentFlags);
+	bool const changed = functional != isComponentFunctional(chassisSlot);
+	if (changed && (chassisSlot == ShipChassisSlotType::SCST_targeting_station ||
+		chassisSlot == ShipChassisSlotType::SCST_bridge || chassisSlot == ShipChassisSlotType::SCST_reactor))
+		OutpostFlightFeed::sourceChanged(getNetworkId());
+	int const driveFlags = ShipComponentFlags::F_disabled | ShipComponentFlags::F_lowPower |
+		ShipComponentFlags::F_disabledNeedsPower | ShipComponentFlags::F_demolished;
+	if (m_outpostFlight && chassisSlot >= 0 && chassisSlot < ShipChassisSlotType::SCST_weapon_0 &&
+		((priorFlags ^ componentFlags) & driveFlags))
+		m_outpostFlight->interruptions |= 2 << chassisSlot;
 	return true;
 }
 

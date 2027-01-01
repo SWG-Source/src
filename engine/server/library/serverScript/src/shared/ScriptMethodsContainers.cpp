@@ -11,12 +11,14 @@
 #include "serverScript/JavaLibrary.h"
 
 #include "serverGame/ContainerInterface.h"
+#include "serverGame/CreatureObject.h"
 #include "serverGame/GameServer.h"
 #include "serverGame/NameManager.h"
 #include "serverGame/ServerObject.h"
 #include "serverGame/ServerWorld.h"
 #include "serverGame/TangibleObject.h"
 #include "sharedFoundation/CrcLowerString.h"
+#include "sharedGame/ConfigSharedGame.h"
 #include "sharedNetworkMessages/GenericValueTypeMessage.h"
 #include "sharedObject/Container.h"
 #include "sharedObject/SlotId.h"
@@ -56,6 +58,7 @@ namespace ScriptMethodsContainersNamespace
 	jint         JNICALL getFilledVolume(JNIEnv *env, jobject self, jlong container);
 	jint         JNICALL getTotalVolume(JNIEnv *env, jobject self, jlong container);
 	jint         JNICALL canPutIn(JNIEnv *env, jobject self, jlong item, jlong container);
+	jboolean     JNICALL outpostFitSingleSlot(JNIEnv *, jobject, jlong wearer, jlong item, jstring slot, jint cap);
 	jint         JNICALL canPutInSlot(JNIEnv *env, jobject self, jlong item, jlong container, jstring slot);
 	void         JNICALL sendContainerErrorToClient(JNIEnv *env, jobject self, jlong player, jint errorCode);
 	void         JNICALL moveToOfflinePlayerInventoryAndUnload(JNIEnv *env, jobject self, jlong target, jlong player);
@@ -99,6 +102,7 @@ const JNINativeMethod NATIVES[] = {
 	JF("_putIn", "(JJJ)Z", putInAndSendError),
 	JF("_putInOverloaded", "(JJ)Z", putInOverloaded),
 	JF("_canPutIn", "(JJ)I",canPutIn),
+	JF("outpostFitSingleSlot", "(JJLjava/lang/String;I)Z",outpostFitSingleSlot),
 	JF("_canPutInSlot", "(JJLjava/lang/String;)I",canPutInSlot),
 	JF("_sendContainerErrorToClient", "(JI)V",sendContainerErrorToClient),
 	JF("_equip", "(JJ)Z", equip),
@@ -241,6 +245,41 @@ jint JNICALL ScriptMethodsContainersNamespace::canPutIn(JNIEnv *env, jobject sel
 	Container::ContainerErrorCode tmp = Container::CEC_Success;
 	IGNORE_RETURN (container->mayAdd(*item, tmp) );
 	return static_cast<int>(tmp);
+}
+
+//--------------------------------------------------------------------------------------
+
+// A read-only comparison. Never run transfer scripts, move the item, or select
+// among arrangements on behalf of the player. Recheck on every confirmation.
+jboolean JNICALL ScriptMethodsContainersNamespace::outpostFitSingleSlot(JNIEnv *, jobject, jlong actor, jlong proposed, jstring slot, jint cap)
+{
+	if (!slot || cap <= 0 || cap != ConfigSharedGame::getMaxCreatureSkillModBonus())
+		return JNI_FALSE;
+	ServerObject * owner = nullptr;
+	ServerObject * item = nullptr;
+	if (!JavaLibrary::getObject(actor, owner) || !owner || !owner->isAuthoritative() || !owner->isPlayerControlled() ||
+		!JavaLibrary::getObject(proposed, item) || !item || !item->isAuthoritative() || item->isInSecureTrade())
+		return JNI_FALSE;
+	CreatureObject * const wearer = owner->asCreatureObject();
+	ServerObject * const inventory = wearer ? wearer->getInventory() : nullptr;
+	if (!inventory || !inventory->isAuthoritative() || ContainerInterface::getContainedByObject(*item) != inventory)
+		return JNI_FALSE;
+
+	JavaStringParam localSlot(slot);
+	std::string name;
+	if (!JavaLibrary::convert(localSlot, name) || name.empty())
+		return JNI_FALSE;
+	SlotId const required = SlotIdManager::findSlotId(CrcLowerString(name.c_str()));
+	SlottedContainmentProperty const * const property = ContainerInterface::getSlottedContainmentProperty(*item);
+	SlottedContainer const * const slots = ContainerInterface::getSlottedContainer(*wearer);
+	if (required == SlotId::invalid || !property || property->getNumberOfArrangements() != 1 ||
+		!property->canManipulateArrangement(0) || !slots || !slots->hasSlot(required))
+		return JNI_FALSE;
+	SlottedContainmentProperty::SlotArrangement const & arrangement = property->getSlotArrangement(0);
+	if (arrangement.size() != 1 || *arrangement.begin() != required)
+		return JNI_FALSE;
+	Container::ContainerErrorCode result = Container::CEC_Success;
+	return slots->isSlotEmpty(required, result) && slots->mayAdd(*item, required, result) && result == Container::CEC_Success ? JNI_TRUE : JNI_FALSE;
 }
 
 //--------------------------------------------------------------------------------------

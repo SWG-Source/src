@@ -14,6 +14,9 @@
 #include "sharedGame/ShipChassisSlotType.h"
 
 class GameNetworkMessage;
+class ShipObject;
+struct OutpostRound;
+struct OutpostShot;
 
 // ======================================================================
 
@@ -51,7 +54,16 @@ class Missile
 	bool              update             (uint32 effectiveTime);
 	
   private:
-	void              impactTarget          ();
+	friend class MissileManager;
+	bool              impactTarget          ();
+	bool              beginOutpost(float totalTime, ServerObject & source, ServerObject & target);
+	void              prepareOutpost(unsigned long frame, long long epoch);
+	bool              closeOutpost();
+	void              retireOutpost();
+	void              sendOutpost() const;
+	bool              contactOutpost(ShipObject & owner, OutpostShot const & shot, double & instant) const;
+	bool              acceptOutpost(ShipObject & owner, int slot, double instant);
+	OutpostRound *    m_round;
 	ServerObject *    getSourceServerObject () const;
 	ServerObject *    getTargetServerObject () const;
 	void              sendToAllObservers    (const GameNetworkMessage &message) const;

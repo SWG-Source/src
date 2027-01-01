@@ -14,6 +14,7 @@
 #include "serverGame/ConfigServerGame.h"
 #include "serverGame/CreatureObject.h"
 #include "serverGame/MissileManager.h"
+#include "OutpostFlightFeed.h"
 #include "serverGame/PlayerShipController.h"
 #include "serverGame/PvpInternal.h"
 #include "serverGame/ServerWorld.h"
@@ -108,7 +109,7 @@ namespace ProjectileManagerNamespace
 
 		// ----------------------------------------------------------------------
 
-		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, NetworkId const & selectedRatId, uint32 syncStampLong) :
+		Projectile(ShipObject &owner, int weaponIndex, int projectileIndex, int targetedComponent, float startDeltaTime, Vector const &position_w, Vector const &direction_w, float length, float speed, float duration, bool fromAutoTurret, bool isBeam, bool pilotShot, NetworkId const & selectedRatId, uint32 syncStampLong) :
 			m_diagnostic(false),
 			m_patrolTrace(false),
 			m_syncStampLong(syncStampLong),
@@ -127,6 +128,10 @@ namespace ProjectileManagerNamespace
 			m_duration(duration),
 			m_fromAutoTurret(fromAutoTurret)
 		{
+
+			if (pilotShot && owner.getObjVars().hasItem("outpost.motion.M431"))
+				m_outpostShot = OutpostFlightFeed::fired(owner, weaponIndex, m_shotOrigin_w, direction_w,
+					startDeltaTime, length, speed, duration);
 
 			m_diagnostic = ConfigFile::getKeyBool("GameServer", "atmosphericRatDiagnostics", false) && getSelectedPracticeRat();
 			if (!fromAutoTurret && !ServerWorld::isSpaceScene() && owner.isPlayerShip() &&
@@ -183,7 +188,8 @@ namespace ProjectileManagerNamespace
 			m_length(rhs.m_length),
 			m_speed(rhs.m_speed),
 			m_duration(rhs.m_duration),
-			m_fromAutoTurret(rhs.m_fromAutoTurret)
+			m_fromAutoTurret(rhs.m_fromAutoTurret),
+			m_outpostShot(rhs.m_outpostShot)
 		{
 		}
 
@@ -262,13 +268,39 @@ namespace ProjectileManagerNamespace
 
 			// Get all objects that collide with the line segment from m_position_w to endPosition.  Don't collide with the owner.
 			float const projectileSize = 1.f;
-			Capsule const projectileCapsule_w(Sphere(projectilePosition_w, projectileSize), projectilePath);
+			float const extra = m_outpostShot > 0 ? OutpostFlightFeed::sweepMargin() : 0.f;
+			Capsule const projectileCapsule_w(Sphere(projectilePosition_w, projectileSize + extra), projectilePath);
 			ColliderList collidedWith;
 			CollisionWorld::getDatabase()->queryFor(static_cast<int>(SpatialDatabase::Q_Physicals), CellProperty::getWorldCellProperty(), true, projectileCapsule_w, collidedWith);
 
 			Object * closestObject = nullptr;
 			float smallestTime = 0.0f;
 			Vector collisionPosition_o;
+
+			// For an enrolled shot pass the moving candidate set, actual
+			// swept segment (including latency and bolt length), previous and
+			// current centres, and exact object-space intersections. A coarse
+			// sphere can never authorize damage by itself.
+			struct Crossing
+			{
+				Object * body;
+				float fraction;
+				Vector local;
+			};
+			// Keep the stock winner for a failed sweep. A successful sweep
+			// replaces end-pose tests only on bodies with usable history.
+			Crossing unswept = { nullptr, 0.f, Vector::zero };
+			std::vector<Crossing> crossings;
+			std::vector<NetworkId> bodies;
+			std::vector<float> step;
+			if (m_outpostShot > 0)
+			{
+				if (collidedWith.size() > 4096 || !(elapsedTime > 0.f))
+					m_outpostShot = 0;
+				else
+					step = { projectilePosition_w.x, projectilePosition_w.y, projectilePosition_w.z,
+						projectilePath.x, projectilePath.y, projectilePath.z, elapsedTime, m_duration, m_length };
+			}
 
 			for (ColliderList::const_iterator i = collidedWith.begin(); i != collidedWith.end(); ++i)
 			{
@@ -277,15 +309,38 @@ namespace ProjectileManagerNamespace
 				{
 					// find which object it collided with first, and when
 					BaseExtent const * const extent_l = (*i)->getExtent_l();
+					if (!extent_l || !collider.getNetworkId().isValid())
+						m_outpostShot = 0;
 					if (extent_l == nullptr)
 						WARNING(true, ("ProjectileManager collided with object with nullptr extent. [%s], appearance=[%s]", collider.getDebugName(), collider.getAppearanceTemplateName()));
 					else
 					{
 						Vector const start_o = collider.rotateTranslate_w2o(projectilePosition_w);
 						Vector const end_o = collider.rotateTranslate_w2o(projectilePosition_w + projectilePath);
+						Transform const * const captured = m_outpostShot > 0 ? OutpostFlightFeed::previous(**i) : nullptr;
+						if (captured)
+						{
+							Sphere const & sphere = (*i)->getBoundingSphere_l();
+							Transform const & before = *captured;
+							Vector const previous = before.rotateTranslate_l2p(sphere.getCenter());
+							Vector const current = collider.rotateTranslate_o2w(sphere.getCenter());
+							// Intersect the same extent along the relative path. The
+							// engine resets its previous pose on an object warp.
+							Vector const initial = before.rotateTranslate_p2l(projectilePosition_w);
+							float fraction = -1.f;
+							if (!extent_l->intersect(initial, end_o, nullptr, &fraction))
+								fraction = -1.f;
+							bodies.push_back(collider.getNetworkId());
+							step.insert(step.end(), { previous.x, previous.y, previous.z, current.x, current.y,
+								current.z, sphere.getRadius(), fraction });
+							crossings.push_back({ &collider, fraction,
+								fraction >= 0.f ? Vector::linearInterpolate(initial, end_o, fraction) : Vector::zero });
+						}
 						float time;
 						if (extent_l->intersect(start_o, end_o, nullptr, &time))
 						{
+							if (m_outpostShot > 0 && !captured && (!unswept.body || time < unswept.fraction))
+								unswept = { &collider, time, Vector::linearInterpolate(start_o, end_o, time) };
 							if (!closestObject || time < smallestTime)
 							{
 								closestObject = &collider;
@@ -293,6 +348,31 @@ namespace ProjectileManagerNamespace
 								collisionPosition_o = Vector::linearInterpolate(start_o, end_o, time);
 							}
 						}
+					}
+				}
+			}
+
+			if (m_outpostShot > 0)
+			{
+				int const pick = OutpostFlightFeed::sweep(*m_owner.getPointer(), m_outpostShot, bodies, step);
+				if (m_outpostShot > 0)
+				{
+					closestObject = unswept.body;
+					smallestTime = unswept.fraction;
+					collisionPosition_o = unswept.local;
+				}
+				if (pick >= 0 && static_cast<size_t>(pick) < crossings.size())
+				{
+					Crossing const & hit = crossings[static_cast<size_t>(pick)];
+					// Preserve every earlier native obstruction and the existing
+					// PvP, damage, visibility and countermeasure processing.
+					if (hit.fraction >= 0.f && hit.fraction <= 1.f && (!closestObject
+						|| hit.fraction < smallestTime || (hit.fraction == smallestTime
+						&& hit.body->getNetworkId() < closestObject->getNetworkId())))
+					{
+						closestObject = hit.body;
+						smallestTime = hit.fraction;
+						collisionPosition_o = hit.local;
 					}
 				}
 			}
@@ -369,6 +449,11 @@ namespace ProjectileManagerNamespace
 				}
 			}
 
+
+			if (!isBeam && m_owner.getPointer() && m_owner->getObjVars().hasItem("outpost.motion.M442") &&
+				MissileManager::recordOutpostFlak(*m_owner.getPointer(), m_weaponIndex, projectilePosition_w,
+					projectilePath, projectileSize, m_length, m_speed, elapsedTime, closestObject ? smallestTime : 1.0f, m_duration))
+				return false;
 
 			if (closestObject)
 			{
@@ -585,6 +670,7 @@ namespace ProjectileManagerNamespace
 		float m_speed;
 		float m_duration;
 		bool m_fromAutoTurret;
+		int m_outpostShot = 0;
 	};
 
 	// ======================================================================
@@ -712,7 +798,8 @@ void ProjectileManager::create(Client const *gunnerClient, ShipObject &owner, in
 	ServerObject const * const character = gunnerClient ? gunnerClient->getCharacterObject() : nullptr;
 	CreatureObject const * const gunner = character ? character->asCreatureObject() : nullptr;
 	NetworkId const selectedRatId = gunner && !fromAutoTurret && !ServerWorld::isSpaceScene() ? gunner->getLookAtTarget() : NetworkId::cms_invalid;
-	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, selectedRatId, syncStampLong);
+	bool const pilotShot = gunner && !isBeam && !fromAutoTurret && gunner == owner.getPilot() && !owner.isTurret(weaponIndex);
+	Projectile const projectile(owner, weaponIndex, projectileIndex, targetedComponent, startDeltaTime, transform_p.getPosition_p(), transform_p.getLocalFrameK_p(), length, speed, duration, fromAutoTurret, isBeam, pilotShot, selectedRatId, syncStampLong);
 
 	if (isBeam)
 	{
@@ -808,6 +895,7 @@ void ProjectileManager::stopBeam(ShipObject & shipOwner, int weaponIndex)
 
 void ProjectileManager::update(float timePassed) // static
 {
+	OutpostFlightFeed::update();
 	{
 		unsigned int i = 0;
 		while (i < s_atmosphericSpaceBombs.size())
@@ -863,7 +951,9 @@ void ProjectileManager::update(float timePassed) // static
 					{
 						WARNING(true, ("ProjectileManager beam weapon [%d] for ship [%s] is no longer functional.", weaponIndex, shipId.getValueString().c_str()));
 					}
-					else
+					// A latched beam must stop when the enrolled wing drive locks.
+					// Recheck only the interlock, without charging another shot.
+					else if (shipObject->prepareOutpostFlight(weaponIndex))
 					{
 						projectile.update(timePassed, true);
 						++it;

@@ -19,6 +19,7 @@
 #include "serverGame/MiningAsteroidController.h"
 #include "serverGame/Missile.h"
 #include "serverGame/MissileManager.h"
+#include "../../../serverGame/src/shared/space/OutpostFlightFeed.h"
 #include "serverGame/Pvp.h"
 #include "serverGame/ServerObjectTemplate.h"
 #include "serverGame/ServerWorld.h"
@@ -58,6 +59,36 @@ using namespace JNIWrappersNamespace;
 
 namespace ScriptMethodsShipNamespace
 {
+	jlongArray JNICALL outpostWingPair(JNIEnv * env, jobject, jlong recipient, jlong leader,
+		jlong target, jlong ticket, jint mode, jint seconds, jint range)
+	{
+		std::int64_t reading[11] = {};
+		if (recipient <= 0 || leader <= 0 || target <= 0 ||
+			!OutpostFlightFeed::contact(NetworkId(recipient), NetworkId(leader), NetworkId(target),
+				ticket, mode, seconds, range, reading))
+			return nullptr;
+		jlong result[11];
+		for (int i=0; i<11; ++i)
+			result[i]=reading[i];
+		jlongArray reply=env->NewLongArray(11);
+		if (reply)
+			env->SetLongArrayRegion(reply, 0, 11, result);
+		return reply;
+	}
+
+	jboolean JNICALL outpostCannonStation(JNIEnv *, jobject, jlong ship, jint station)
+	{
+		return ship > 0 && OutpostFlightFeed::mountCannon(NetworkId(ship),station)
+			? JNI_TRUE : JNI_FALSE;
+	}
+
+	jboolean JNICALL outpostFlakGuard(JNIEnv *, jobject, jlong defender, jlong protectedHull, jint station, jint rangeCm)
+	{
+		return defender > 0 && protectedHull >= 0 && MissileManager::setOutpostFlakGuard(
+			NetworkId(defender), protectedHull ? NetworkId(protectedHull) : NetworkId::cms_invalid, station, rangeCm)
+			? JNI_TRUE : JNI_FALSE;
+	}
+
 	bool verifyShipsEnabled()
 	{
 		if (!ConfigServerGame::getShipsEnabled())
@@ -367,6 +398,9 @@ bool ScriptMethodsShipNamespace::install()
 {
 const JNINativeMethod NATIVES[] = {
 	#define JF(a,b,c) {a,b,(void*)(ScriptMethodsShipNamespace::c)}
+	JF("outpostWingPair", "(JJJJIII)[J", outpostWingPair),
+	JF("outpostCannonStation", "(JI)Z", outpostCannonStation),
+	JF("outpostFlakGuard", "(JJII)Z", outpostFlakGuard),
 	JF("_pilotShip", "(JJ)Z", pilotShip),
 	JF("_unpilotShip", "(J)Z", unpilotShip),
 	JF("_getPilotId", "(J)J", getShipPilot),
@@ -3320,7 +3354,8 @@ jlongArray JNICALL ScriptMethodsShipNamespace::getObservedEnemyShips(JNIEnv *, j
 		SpaceVisibilityManager::getObjectsVisibleFromLocation(source->getPosition_w(), visibleObjects);
 		if (!visibleObjects.empty())
 		{
-			std::vector<ServerObject *> results(visibleObjects.size());
+			std::vector<ServerObject *> results;
+			results.reserve(visibleObjects.size());
 			for (std::vector<ServerObject *>::const_iterator i = visibleObjects.begin(); i != visibleObjects.end(); ++i)
 			{
 				ShipObject * const ship = (*i)->asShipObject();
